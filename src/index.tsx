@@ -58,22 +58,17 @@ const KIND_META: Record<GroupKind, { label: string; color: string }> = {
 };
 
 // ── Styles (inline, on theme CSS vars — runtime bundles aren't Tailwind-scanned) ─
+// Generic controls (buttons, segmented control, progress bar, cards, badges) now
+// come from the shared core UI kit (api.ui) so they match the app exactly. Only
+// the domain-specific bits below — the thumbnail strip, keeper tags, etc. — stay
+// hand-rolled.
 const S: Record<string, CSS> = {
   wrap: { padding: "10px", display: "flex", flexDirection: "column", gap: "10px", fontSize: "11px", color: "var(--color-text-primary)", userSelect: "none" },
-  scanBtn: { width: "100%", padding: "7px 8px", background: "var(--color-accent)", border: "1px solid var(--color-accent)", borderRadius: "4px", color: "#fff", cursor: "pointer", font: "inherit", fontWeight: 600 },
-  barOuter: { height: "3px", background: "var(--color-surface-3)", borderRadius: "2px", overflow: "hidden" },
-  seg: { display: "flex", border: "1px solid var(--color-border)", borderRadius: "3px", overflow: "hidden" },
-  segBtn: { flex: 1, padding: "4px 2px", background: "var(--color-surface-2)", border: "none", borderRight: "1px solid var(--color-border)", color: "var(--color-text-secondary)", cursor: "pointer", font: "inherit", fontSize: "10px" },
-  segOn: { background: "var(--color-accent)", color: "#fff" },
   rowLabel: { fontSize: "10px", textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--color-text-secondary)", display: "flex", justifyContent: "space-between", alignItems: "center" },
   link: { cursor: "pointer", color: "var(--color-accent)", background: "none", border: "none", font: "inherit", fontSize: "10px", padding: 0 },
   status: { color: "var(--color-text-secondary)", minHeight: "13px", lineHeight: 1.4 },
   actionRow: { display: "flex", flexWrap: "wrap", gap: "5px" },
-  btn: { padding: "4px 7px", background: "var(--color-surface-3)", border: "1px solid var(--color-border)", borderRadius: "3px", color: "var(--color-text-primary)", cursor: "pointer", font: "inherit", fontSize: "10px" },
   groups: { display: "flex", flexDirection: "column", gap: "8px", overflowY: "auto" },
-  card: { border: "1px solid var(--color-border-subtle)", borderRadius: "5px", padding: "7px", background: "var(--color-surface-1)", display: "flex", flexDirection: "column", gap: "6px" },
-  cardHead: { display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" },
-  badge: { fontSize: "9px", padding: "1px 5px", borderRadius: "8px", color: "#fff", fontWeight: 600, whiteSpace: "nowrap" },
   strip: { display: "flex", gap: "6px", flexWrap: "wrap" },
   tile: { position: "relative", width: "72px", cursor: "pointer", display: "flex", flexDirection: "column", gap: "2px" },
   thumbBox: { position: "relative", width: "72px", height: "72px", borderRadius: "3px", overflow: "hidden", background: "var(--color-surface-3)", display: "flex", alignItems: "center", justifyContent: "center", border: "2px solid transparent" },
@@ -85,12 +80,15 @@ const S: Record<string, CSS> = {
   empty: { padding: "14px 6px", fontSize: "10px", color: "var(--color-text-muted)", textAlign: "center", lineHeight: 1.5 },
 };
 
-function btnDisabled(style: CSS): CSS {
-  return { ...style, opacity: 0.45, cursor: "default" };
+/** Shown when the host core predates the api.ui kit this panel relies on. */
+function uiUnavailable(): unknown {
+  return h("div", { style: { padding: "10px", fontSize: "11px", color: "var(--color-text-muted)" } }, "Update Safelight to use this panel.");
 }
 
 // ── The panel ────────────────────────────────────────────────────────────────
 function DupPanel() {
+  if (!api.ui) return uiUnavailable();
+  const { Button, SegmentedControl, ProgressBar } = api.ui;
   const { useState, useEffect } = React;
   const sstore = scanStore();
 
@@ -110,7 +108,6 @@ function DupPanel() {
 
   const sensitivity: string = api.settings.get("sensitivity", "balanced");
   const byId = new Map(photos.map((p) => [p.id, p]));
-  const pct = progress && progress.total ? Math.round((100 * progress.done) / progress.total) : 0;
   const liveGroups = groups
     .map((g) => {
       const memberIds = g.memberIds.filter((id) => byId.has(id));
@@ -130,9 +127,10 @@ function DupPanel() {
 
     // Scan button + progress
     h(
-      "button",
+      Button,
       {
-        style: busy ? btnDisabled(S.scanBtn) : S.scanBtn,
+        variant: "primary",
+        full: true,
         disabled: busy,
         onClick: () => scan(),
         title: "Fingerprint every photo in the catalog and group duplicates",
@@ -140,7 +138,7 @@ function DupPanel() {
       busy && progress ? `Scanning ${progress.done}/${progress.total}…` : scannedAt ? "Re-scan Library" : "Scan Library",
     ),
     busy && progress
-      ? h("div", { style: S.barOuter }, h("div", { style: { height: "100%", width: pct + "%", background: "var(--color-accent)" } }))
+      ? h(ProgressBar, { value: progress.total ? progress.done / progress.total : 0 })
       : null,
 
     // Sensitivity
@@ -153,22 +151,12 @@ function DupPanel() {
         h("span", null, "Sensitivity"),
         h("button", { style: S.link, onClick: () => api.preferences.open(ID), title: "All detection options" }, "Settings"),
       ),
-      h(
-        "div",
-        { style: S.seg },
-        ...SENSITIVITY.map((opt, i) =>
-          h(
-            "button",
-            {
-              key: opt.value,
-              title: opt.hint,
-              style: { ...S.segBtn, ...(i === SENSITIVITY.length - 1 ? { borderRight: "none" } : null), ...(sensitivity === opt.value ? S.segOn : null) },
-              onClick: () => setSensitivity(opt.value),
-            },
-            opt.label,
-          ),
-        ),
-      ),
+      h(SegmentedControl, {
+        value: sensitivity,
+        onChange: (v: string) => setSensitivity(v),
+        size: "sm",
+        options: SENSITIVITY.map((opt) => ({ value: opt.value, label: opt.label, title: opt.hint })),
+      }),
       dirty ? h("div", { style: { fontSize: "9px", color: "var(--color-text-muted)" } }, "Settings changed — re-scan to apply.") : null,
     ),
 
@@ -182,17 +170,18 @@ function DupPanel() {
           "div",
           { style: S.actionRow },
           h(
-            "button",
+            Button,
             {
-              style: { ...S.btn, ...(showOnly ? S.segOn : null) },
+              size: "sm",
+              active: showOnly,
               onClick: () => toggleShowOnlyDuplicates(),
               title: "Hide everything except duplicates in the Library grid",
             },
             showOnly ? "✓ Only duplicates" : "Only duplicates",
           ),
-          h("button", { style: S.btn, onClick: () => selectNonKeepers(), title: "Select every non-keeper in the grid" }, "Select extras"),
-          h("button", { style: S.btn, onClick: () => flagNonKeepers(), title: "Flag every non-keeper as reject (reversible)" }, "Flag extras ⚑"),
-          h("button", { style: S.btn, onClick: () => clearFlags(), title: "Clear reject flags set by the buttons above" }, "Undo flags"),
+          h(Button, { size: "sm", onClick: () => selectNonKeepers(), title: "Select every non-keeper in the grid" }, "Select extras"),
+          h(Button, { size: "sm", onClick: () => flagNonKeepers(), title: "Flag every non-keeper as reject (reversible)" }, "Flag extras ⚑"),
+          h(Button, { size: "sm", onClick: () => clearFlags(), title: "Clear reject flags set by the buttons above" }, "Undo flags"),
         )
       : null,
 
@@ -218,32 +207,38 @@ function DupPanel() {
 
 // ── One duplicate set ────────────────────────────────────────────────────────
 function GroupCard({ group, byId }: { group: DupGroup; byId: Map<string, CatalogPhoto> }) {
+  if (!api.ui) return uiUnavailable();
+  const { Card, Badge } = api.ui;
   const reclaim = formatBytes(group.bytes);
   return h(
-    "div",
-    { style: S.card },
+    Card,
+    null,
     h(
       "div",
-      { style: S.cardHead },
-      ...group.kinds.map((k) =>
-        h("span", { key: k, style: { ...S.badge, background: KIND_META[k].color } }, KIND_META[k].label),
-      ),
-      h("span", { style: { flex: 1, color: "var(--color-text-secondary)" } }, `${group.memberIds.length} photos`),
-      h("span", { style: { color: "var(--color-text-muted)", fontSize: "10px" } }, `${reclaim} extra`),
+      { style: { display: "flex", flexDirection: "column", gap: "6px" } },
       h(
-        "button",
-        { style: { ...S.link, marginLeft: "4px" }, title: "Flag the non-keepers in this set as reject", onClick: () => flagNonKeepers(group.key) },
-        "Flag extras",
+        "div",
+        { style: { display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" } },
+        ...group.kinds.map((k) =>
+          h(Badge, { key: k, color: KIND_META[k].color }, KIND_META[k].label),
+        ),
+        h("span", { style: { flex: 1, color: "var(--color-text-secondary)" } }, `${group.memberIds.length} photos`),
+        h("span", { style: { color: "var(--color-text-muted)", fontSize: "10px" } }, `${reclaim} extra`),
+        h(
+          "button",
+          { style: { ...S.link, marginLeft: "4px" }, title: "Flag the non-keepers in this set as reject", onClick: () => flagNonKeepers(group.key) },
+          "Flag extras",
+        ),
       ),
-    ),
-    h(
-      "div",
-      { style: S.strip },
-      ...group.memberIds.map((id) => {
-        const p = byId.get(id);
-        if (!p) return null;
-        return h(Tile, { key: id, photo: p, isKeeper: id === group.keeperId, groupKey: group.key });
-      }),
+      h(
+        "div",
+        { style: S.strip },
+        ...group.memberIds.map((id) => {
+          const p = byId.get(id);
+          if (!p) return null;
+          return h(Tile, { key: id, photo: p, isKeeper: id === group.keeperId, groupKey: group.key });
+        }),
+      ),
     ),
   );
 }

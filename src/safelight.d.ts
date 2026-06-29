@@ -135,6 +135,10 @@ export interface SettingsContribution {
 
 // ── The API handed to activate() ─────────────────────────────────────────────
 
+/** A React component from the shared core UI kit (api.ui). Props vary per control. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type ComponentType = (...args: any[]) => any;
+
 export interface SafelightAPI {
   version: 1;
   extensionId: string;
@@ -153,6 +157,23 @@ export interface SafelightAPI {
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   components: Record<string, any>;
+  ui?: {
+    Button: ComponentType;
+    Select: ComponentType;
+    TextInput: ComponentType;
+    NumberInput: ComponentType;
+    TextArea: ComponentType;
+    Toggle: ComponentType;
+    SegmentedControl: ComponentType;
+    Field: ComponentType;
+    Section: ComponentType;
+    Card: ComponentType;
+    Badge: ComponentType;
+    ProgressBar: ComponentType;
+    Row: ComponentType;
+    Stack: ComponentType;
+    tokens: Record<string, string>;
+  };
   stores: {
     create<T>(initializer: StateCreator<T>): StoreApi<T>;
     useCatalogStore: StoreApi<CatalogStoreState>;
