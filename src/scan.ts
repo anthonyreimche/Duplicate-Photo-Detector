@@ -2,14 +2,14 @@
 //
 // Pipeline: read the catalog → fingerprint each photo's thumbnail (cached) →
 // build a duplicate graph from three independent signals → union-find into sets
-// → pick a keeper per set → summarise. Everything the panel shows or acts on is
+// → pick a keeper per set → summarize. Everything the panel shows or acts on is
 // derived here. No file is ever deleted: the strongest action is flagging the
 // non-keepers "reject" (fully reversible) or removing them from the catalog
 // (which never touches the files on disk).
 
-import { avgColor, colorDistance, dHash, hamming, toGray, type Hash } from "./hash";
-import { UnionFind, bandBuckets } from "./cluster";
-import { pickKeeper, isRaw, type KeeperRule, type PhotoLite } from "./keeper";
+import { avgColor, colorDistance, dHash, hamming, toGray, type Hash } from "./hash.ts";
+import { UnionFind, bandBuckets } from "./cluster.ts";
+import { pickKeeper, isRaw, type KeeperRule, type PhotoLite } from "./keeper.ts";
 import type { CatalogPhoto, CatalogStoreState, SafelightAPI, StoreApi } from "./safelight";
 
 // ── Tunables ─────────────────────────────────────────────────────────────────
@@ -270,7 +270,10 @@ export async function scan(): Promise<void> {
 
   const c = cfg();
   const threshold = thresholdOf(c);
-  const photos = cat().photos;
+  // A virtual copy shares its master's file and preview, so it always matches
+  // as identical; and removing the master removes its copies too, so a copy
+  // elected keeper would be removed along with the master.
+  const photos = cat().photos.filter((p) => !p.copyOf);
   s.setState({ busy: true, status: "", progress: { done: 0, total: photos.length } });
 
   try {
@@ -589,7 +592,8 @@ export function setKeeper(groupKey: string, photoId: string): void {
 
 export async function flagNonKeepers(groupKey?: string): Promise<void> {
   // Never overwrite an explicit user "pick" — it's a deliberate keep vote.
-  const ids = idsToActOn(groupKey).filter((id) => photoFlag(id) !== "pick");
+  const flags = photoFlags();
+  const ids = idsToActOn(groupKey).filter((id) => flags.get(id) !== "pick");
   if (!ids.length) return;
   await cat().applyFlag(ids, "reject");
   store!.setState({
@@ -598,7 +602,8 @@ export async function flagNonKeepers(groupKey?: string): Promise<void> {
 }
 
 export async function clearFlags(groupKey?: string): Promise<void> {
-  const ids = idsToActOn(groupKey).filter((id) => photoFlag(id) === "reject");
+  const flags = photoFlags();
+  const ids = idsToActOn(groupKey).filter((id) => flags.get(id) === "reject");
   if (!ids.length) return;
   await cat().applyFlag(ids, "none");
   store!.setState({ status: `Cleared reject flags on ${ids.length} photo${ids.length === 1 ? "" : "s"}.` });
@@ -613,28 +618,67 @@ export function selectNonKeepers(groupKey?: string): void {
   store!.setState({ status: `Selected ${ids.length} non-keeper${ids.length === 1 ? "" : "s"} in the grid.` });
 }
 
+const COPY_NAMES_SHOWN = 5;
+
+function copiesLabel(n: number): string {
+  return `${n} virtual cop${n === 1 ? "y" : "ies"}`;
+}
+
 export async function removeNonKeepersFromCatalog(groupKey?: string): Promise<void> {
-  const ids = idsToActOn(groupKey);
-  if (!ids.length) return;
-  const ok =
-    typeof window !== "undefined" && typeof window.confirm === "function"
-      ? window.confirm(
-          `Remove ${ids.length} duplicate${ids.length === 1 ? "" : "s"} from the catalog?\n\n` +
-            `This only removes them from SafeLight — the files stay on disk.`,
-        )
-      : true;
+  const confirm = _api!.ui?.confirmDialog;
+  let ids = idsToActOn(groupKey);
+  if (!ids.length || !confirm) return;
+
+  // Core removes a master's virtual copies with it, and scans never group copies,
+  // so the copies a removal would take are only visible here.
+  const photos = cat().photos;
+  const copyCount = new Map<string, number>();
+  for (const p of photos) if (p.copyOf) copyCount.set(p.copyOf, (copyCount.get(p.copyOf) ?? 0) + 1);
+  const withCopies = ids.filter((id) => copyCount.has(id));
+  if (withCopies.length > 0) {
+    const nameOf = new Map(photos.map((p) => [p.id, p.filename] as const));
+    const lines = withCopies
+      .slice(0, COPY_NAMES_SHOWN)
+      .map((id) => `${nameOf.get(id) ?? id} — ${copiesLabel(copyCount.get(id) ?? 0)}`);
+    if (withCopies.length > COPY_NAMES_SHOWN) lines.push(`and ${withCopies.length - COPY_NAMES_SHOWN} more`);
+    const include = await confirm({
+      title: "Some duplicates have virtual copies",
+      message: `Removing a photo also removes its virtual copies and their edits.\n\n${lines.join("\n")}`,
+      confirmLabel: "Remove with copies",
+      cancelLabel: "Skip these",
+      variant: "danger",
+    });
+    if (!include) {
+      const skip = new Set(withCopies);
+      ids = ids.filter((id) => !skip.has(id));
+      if (!ids.length) {
+        store!.setState({ status: "Nothing removed: every duplicate left has virtual copies." });
+        return;
+      }
+    }
+  }
+
+  const copies = ids.reduce((n, id) => n + (copyCount.get(id) ?? 0), 0);
+  const what = `${ids.length} duplicate${ids.length === 1 ? "" : "s"}${copies ? ` and ${copiesLabel(copies)}` : ""}`;
+  const ok = await confirm({
+    title: "Remove duplicates",
+    message: `Remove ${what} from the catalog?\n\nThis only removes them from SafeLight — the files stay on disk.`,
+    confirmLabel: "Remove",
+    variant: "danger",
+  });
   if (!ok) return;
   await cat().removePhotos(ids);
   // Drop removed photos from the current groups.
+  const removed = new Set(ids);
   const remaining = store!.getState().groups
-    .map((g) => ({ ...g, memberIds: g.memberIds.filter((id) => !ids.includes(id)) }))
+    .map((g) => ({ ...g, memberIds: g.memberIds.filter((id) => !removed.has(id)) }))
     .filter((g) => g.memberIds.length >= 2);
   refreshDerived(remaining);
   store!.setState({
     groups: remaining,
     totalDuplicates: nonKeeperIds.length,
     reclaimableBytes: remaining.reduce((s, g) => s + g.bytes, 0),
-    status: `Removed ${ids.length} duplicate${ids.length === 1 ? "" : "s"} from the catalog.`,
+    status: `Removed ${what} from the catalog.`,
   });
   applyGridFilter();
   refreshSort();
@@ -650,8 +694,7 @@ export function openInDevelop(photoId: string): void {
 // user deleted elsewhere are dropped, and if the keeper itself was removed we
 // re-elect the first survivor — so a bulk flag/remove can never act on a set
 // that no longer has a protected keeper.
-function liveNonKeepers(g: DupGroup): string[] {
-  const present = new Set(cat().photos.map((p) => p.id));
+function liveNonKeepers(g: DupGroup, present: ReadonlySet<string>): string[] {
   const live = g.memberIds.filter((id) => present.has(id));
   if (live.length < 2) return [];
   const keeper = present.has(g.keeperId) ? g.keeperId : live[0];
@@ -661,13 +704,14 @@ function liveNonKeepers(g: DupGroup): string[] {
 function idsToActOn(groupKey?: string): string[] {
   const groups = store!.getState().groups;
   const scope = groupKey ? groups.filter((x) => x.key === groupKey) : groups;
+  const present = new Set(cat().photos.map((p) => p.id));
   const out: string[] = [];
-  for (const g of scope) out.push(...liveNonKeepers(g));
+  for (const g of scope) out.push(...liveNonKeepers(g, present));
   return out;
 }
 
-function photoFlag(id: string): string {
-  return cat().photos.find((p) => p.id === id)?.flag ?? "none";
+function photoFlags(): Map<string, string> {
+  return new Map(cat().photos.map((p) => [p.id, p.flag] as const));
 }
 
 export function clearCache(): void {

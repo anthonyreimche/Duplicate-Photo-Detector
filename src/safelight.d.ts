@@ -35,6 +35,8 @@ export interface CatalogPhoto {
   dateImported: number;
   exif: ExifData;
   decodeError?: string;
+  /** Set on a virtual copy: the id of the photo it copies. */
+  copyOf?: string;
   // …other fields exist in core but aren't used here.
   [key: string]: unknown;
 }
@@ -173,6 +175,13 @@ export interface SafelightAPI {
     Row: ComponentType;
     Stack: ComponentType;
     tokens: Record<string, string>;
+    confirmDialog(options: {
+      title: string;
+      message: string;
+      confirmLabel?: string;
+      cancelLabel?: string;
+      variant?: "default" | "danger";
+    }): Promise<boolean>;
   };
   stores: {
     create<T>(initializer: StateCreator<T>): StoreApi<T>;

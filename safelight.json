@@ -8,5 +8,5 @@
   "categories": ["Library"],
   "keywords": ["duplicate", "duplicates", "deduplicate", "similar", "perceptual hash", "dhash", "burst", "raw+jpeg", "cleanup", "library"],
   "license": "MIT",
-  "minAppVersion": "2.4.3"
+  "minAppVersion": "3.2.0"
 }

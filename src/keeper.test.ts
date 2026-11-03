@@ -20,7 +20,7 @@ function p(over: Partial<PhotoLite>): PhotoLite {
   };
 }
 
-test("extOf and isRaw recognise camera RAW", () => {
+test("extOf and isRaw recognize camera RAW", () => {
   assert.equal(extOf("DSC_0001.NEF"), "nef");
   assert.equal(extOf("noext"), "");
   assert.ok(isRaw({ filename: "a.cr3", mimeType: "" }));

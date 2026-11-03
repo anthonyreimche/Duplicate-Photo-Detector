@@ -22,7 +22,7 @@
 
 export type Hash = bigint;
 
-/** Rec.709 luma of an n×n RGBA buffer → grayscale array of length n*n. */
+/** Rec.709 luma of an n×n RGBA buffer → greyscale array of length n*n. */
 export function toGray(rgba: ArrayLike<number>, n: number): number[] {
   const out = new Array<number>(n * n);
   for (let i = 0, j = 0; i < n * n; i++, j += 4) {
@@ -32,9 +32,9 @@ export function toGray(rgba: ArrayLike<number>, n: number): number[] {
 }
 
 /**
- * Area-average resize of a square `srcN`×`srcN` grayscale buffer to `dw`×`dh`.
+ * Area-average resize of a square `srcN`×`srcN` greyscale buffer to `dw`×`dh`.
  * Box filtering (rather than nearest) keeps the hash stable across the slightly
- * different thumbnail sizes/JPEG quantisation the same image can have.
+ * different thumbnail sizes/JPEG quantization the same image can have.
  */
 export function boxResize(src: ArrayLike<number>, srcN: number, dw: number, dh: number): number[] {
   const out = new Array<number>(dw * dh).fill(0);
