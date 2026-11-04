@@ -111,7 +111,7 @@ function DupPanel() {
   const liveGroups = groups
     .map((g) => {
       const memberIds = g.memberIds.filter((id) => byId.has(id));
-      // If the keeper was deleted from the catalog elsewhere, re-elect the
+      // If the keeper was deleted from the catalogue elsewhere, re-elect the
       // first survivor so the set always shows a marked keeper.
       const keeperId = memberIds.includes(g.keeperId) ? g.keeperId : memberIds[0];
       return { ...g, memberIds, keeperId };
@@ -133,7 +133,7 @@ function DupPanel() {
         full: true,
         disabled: busy,
         onClick: () => scan(),
-        title: "Fingerprint every photo in the catalog and group duplicates",
+        title: "Fingerprint every photo in the catalogue and group duplicates",
       },
       busy && progress ? `Scanning ${progress.done}/${progress.total}…` : scannedAt ? "Re-scan Library" : "Scan Library",
     ),
@@ -200,7 +200,7 @@ function DupPanel() {
             "Scan your Library to find duplicate and near-duplicate photos.",
             h("br"),
             h("br"),
-            "Detection runs entirely on your machine over the previews already in your catalog.",
+            "Detection runs entirely on your machine over the previews already in your catalogue.",
           ),
   );
 }

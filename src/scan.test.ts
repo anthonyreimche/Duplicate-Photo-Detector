@@ -106,7 +106,7 @@ interface Harness {
   calls: { flag: string[][]; removed: string[][]; dialogs: DialogCall[] };
 }
 
-/** `answers` are the confirmDialog results, in order; a dialog past the end confirms. */
+/** `answers` are the confirmDialog results, in order; a dialogue past the end confirms. */
 function setup(photos: CatalogPhoto[], answers: boolean[] = []): Harness {
   const calls = { flag: [] as string[][], removed: [] as string[][], dialogs: [] as DialogCall[] };
   const catalog = {
@@ -171,7 +171,7 @@ test("a virtual copy never joins its master's duplicate group", async () => {
   assert.deepEqual([...groups[0].memberIds].sort(), ["master", "other"]);
 });
 
-// 5,000 groups of 10 over a 50,000-photo catalog.
+// 5,000 groups of 10 over a 50,000-photo catalogue.
 function bigCatalog(): { photos: CatalogPhoto[]; groups: DupGroup[] } {
   const photos: CatalogPhoto[] = [];
   const groups: DupGroup[] = [];

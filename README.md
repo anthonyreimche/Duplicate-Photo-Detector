@@ -25,14 +25,14 @@ to scan, rebindable under *Preferences ▸ Shortcuts*).
 ## How it works
 
 For every photo it builds a small **dHash** (gradient) fingerprint from the
-preview already in your catalog, then groups photos whose fingerprints are
+preview already in your catalogue, then groups photos whose fingerprints are
 close. The gradient hash encodes relative lightness, so a re-export, a different
 JPEG quality, or a brightness tweak still matches. Detection runs entirely on
 your machine — no RAW re-decode, no indexing service, no network. Fingerprints
 are cached for the session, so a re-scan after flagging is quick.
 
 The grouping is exact for typical sessions and falls back to locality-sensitive
-hashing for very large catalogs, so a folder of tens of thousands of frames
+hashing for very large catalogues, so a folder of tens of thousands of frames
 still scans without locking up the UI.
 
 ## Reviewing and culling
@@ -56,7 +56,7 @@ Develop. Then act on a whole set, or on everything at once:
   **Duplicate group** sort order (Library toolbar) lines each set up together.
 
 Nothing is deleted for you. The strongest thing the panel does is flag, or
-optionally remove photos from the catalog — which leaves the files on disk
+optionally remove photos from the catalogue — which leaves the files on disk
 untouched. Deleting is always your call.
 
 ## Settings
@@ -76,7 +76,7 @@ untouched. Deleting is always your call.
 
 ## Privacy
 
-Everything runs locally over the photos already in your catalog. No uploads, no
+Everything runs locally over the photos already in your catalogue. No uploads, no
 network requests, no data leaves your machine.
 
 ## Building & publishing

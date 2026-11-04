@@ -5,7 +5,7 @@
 // component. The engine (scan.ts) decides which pairs are edges (visual hash
 // distance, RAW+JPEG siblings, burst timing); this module provides the
 // union-find that turns those edges into components, plus the LSH banding used
-// to find visual candidate pairs without an O(n²) sweep on large catalogs.
+// to find visual candidate pairs without an O(n²) sweep on large catalogues.
 
 import type { Hash } from "./hash";
 
@@ -60,7 +60,7 @@ export class UnionFind {
 // principle, two hashes within Hamming distance ≤ 7 must agree on at least one
 // whole band, so bucketing by band key never misses a near-exact pair. Looser
 // thresholds can miss some pairs — which is why scan.ts only uses banding above
-// a catalog-size cap and does an exact all-pairs sweep below it.
+// a catalogue-size cap and does an exact all-pairs sweep below it.
 export const BAND_COUNT = 8;
 const BAND_BITS = 8;
 const BAND_MASK = (1n << BigInt(BAND_BITS)) - 1n;

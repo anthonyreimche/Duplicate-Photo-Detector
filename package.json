@@ -1,7 +1,7 @@
 {
   "name": "safelight-duplicate-detector",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Duplicate and near-duplicate photo detection for SafeLight — perceptual-hash matching, RAW+JPEG pairing, burst grouping and one-click keep-the-best culling.",
   "type": "module",
   "scripts": {

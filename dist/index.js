@@ -387,7 +387,7 @@ async function scan() {
   if (s.getState().busy) return;
   const c = cfg();
   const threshold = thresholdOf(c);
-  const photos = cat().photos;
+  const photos = cat().photos.filter((p) => !p.copyOf);
   s.setState({ busy: true, status: "", progress: { done: 0, total: photos.length } });
   try {
     const items = new Array(photos.length);
@@ -641,7 +641,8 @@ function setKeeper(groupKey, photoId) {
   refreshSort();
 }
 async function flagNonKeepers(groupKey) {
-  const ids = idsToActOn(groupKey).filter((id) => photoFlag(id) !== "pick");
+  const flags = photoFlags();
+  const ids = idsToActOn(groupKey).filter((id) => flags.get(id) !== "pick");
   if (!ids.length) return;
   await cat().applyFlag(ids, "reject");
   store.setState({
@@ -649,7 +650,8 @@ async function flagNonKeepers(groupKey) {
   });
 }
 async function clearFlags(groupKey) {
-  const ids = idsToActOn(groupKey).filter((id) => photoFlag(id) === "reject");
+  const flags = photoFlags();
+  const ids = idsToActOn(groupKey).filter((id) => flags.get(id) === "reject");
   if (!ids.length) return;
   await cat().applyFlag(ids, "none");
   store.setState({ status: `Cleared reject flags on ${ids.length} photo${ids.length === 1 ? "" : "s"}.` });
@@ -666,8 +668,7 @@ function openInDevelop(photoId) {
   cat().select(photoId);
   _api.navigation.goTo("develop");
 }
-function liveNonKeepers(g) {
-  const present = new Set(cat().photos.map((p) => p.id));
+function liveNonKeepers(g, present) {
   const live = g.memberIds.filter((id) => present.has(id));
   if (live.length < 2) return [];
   const keeper = present.has(g.keeperId) ? g.keeperId : live[0];
@@ -676,12 +677,13 @@ function liveNonKeepers(g) {
 function idsToActOn(groupKey) {
   const groups = store.getState().groups;
   const scope = groupKey ? groups.filter((x) => x.key === groupKey) : groups;
+  const present = new Set(cat().photos.map((p) => p.id));
   const out = [];
-  for (const g of scope) out.push(...liveNonKeepers(g));
+  for (const g of scope) out.push(...liveNonKeepers(g, present));
   return out;
 }
-function photoFlag(id) {
-  return cat().photos.find((p) => p.id === id)?.flag ?? "none";
+function photoFlags() {
+  return new Map(cat().photos.map((p) => [p.id, p.flag]));
 }
 function clearCache() {
   cache.clear();
@@ -772,7 +774,7 @@ function DupPanel() {
         full: true,
         disabled: busy,
         onClick: () => scan(),
-        title: "Fingerprint every photo in the catalog and group duplicates"
+        title: "Fingerprint every photo in the catalogue and group duplicates"
       },
       busy && progress ? `Scanning ${progress.done}/${progress.total}\u2026` : scannedAt ? "Re-scan Library" : "Scan Library"
     ),
@@ -827,7 +829,7 @@ function DupPanel() {
       "Scan your Library to find duplicate and near-duplicate photos.",
       h("br"),
       h("br"),
-      "Detection runs entirely on your machine over the previews already in your catalog."
+      "Detection runs entirely on your machine over the previews already in your catalogue."
     )
   );
 }

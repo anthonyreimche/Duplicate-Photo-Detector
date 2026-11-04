@@ -1,7 +1,7 @@
 {
   "id": "com.safelight.duplicate-detector",
   "name": "Duplicate Photo Detector",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Find duplicate and near-duplicate photos in your Library — exact re-imports, RAW+JPEG pairs, burst frames and visually similar shots. Review each set side by side, keep the best, and flag the rest in one click.",
   "author": "Anthony Reimche",
   "main": "dist/index.js",

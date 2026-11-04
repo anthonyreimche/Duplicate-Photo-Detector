@@ -1,10 +1,10 @@
 // The scan engine and its state store.
 //
-// Pipeline: read the catalog → fingerprint each photo's thumbnail (cached) →
+// Pipeline: read the catalogue → fingerprint each photo's thumbnail (cached) →
 // build a duplicate graph from three independent signals → union-find into sets
 // → pick a keeper per set → summarize. Everything the panel shows or acts on is
 // derived here. No file is ever deleted: the strongest action is flagging the
-// non-keepers "reject" (fully reversible) or removing them from the catalog
+// non-keepers "reject" (fully reversible) or removing them from the catalogue
 // (which never touches the files on disk).
 
 import { avgColor, colorDistance, dHash, hamming, toGray, type Hash } from "./hash.ts";
@@ -306,7 +306,7 @@ export async function scan(): Promise<void> {
     };
 
     // 2a — visual near-duplicates. Work only over the hashable subset so a
-    // catalog full of unreadable previews can't blow up the comparison count.
+    // catalogue full of unreadable previews can't blow up the comparison count.
     const hashable: number[] = [];
     for (let i = 0; i < items.length; i++) if (items[i].entry.hashable) hashable.push(i);
     const hashableCount = hashable.length;
@@ -331,7 +331,7 @@ export async function scan(): Promise<void> {
         }
       }
     } else {
-      // LSH banding: scales to huge catalogs. The 8×8-bit split guarantees that
+      // LSH banding: scales to huge catalogues. The 8×8-bit split guarantees that
       // a distance ≤ 7 pair shares a band, but BUCKET_PAIR_CAP bounds work per
       // bucket, so a pair whose only shared band is an oversized bucket (and who
       // both land past the cap) can be missed — flagged via bucketCapHit.
@@ -561,7 +561,7 @@ function refreshSort(): void {
   registerSort();
 }
 
-// ── Actions (panel → catalog) ────────────────────────────────────────────────
+// ── Actions (panel → catalogue) ────────────────────────────────────────────────
 export function toggleShowOnlyDuplicates(): void {
   const next = !store!.getState().showOnlyDuplicates;
   store!.setState({ showOnlyDuplicates: next });
@@ -662,7 +662,7 @@ export async function removeNonKeepersFromCatalog(groupKey?: string): Promise<vo
   const what = `${ids.length} duplicate${ids.length === 1 ? "" : "s"}${copies ? ` and ${copiesLabel(copies)}` : ""}`;
   const ok = await confirm({
     title: "Remove duplicates",
-    message: `Remove ${what} from the catalog?\n\nThis only removes them from SafeLight — the files stay on disk.`,
+    message: `Remove ${what} from the catalogue?\n\nThis only removes them from SafeLight — the files stay on disk.`,
     confirmLabel: "Remove",
     variant: "danger",
   });
@@ -678,7 +678,7 @@ export async function removeNonKeepersFromCatalog(groupKey?: string): Promise<vo
     groups: remaining,
     totalDuplicates: nonKeeperIds.length,
     reclaimableBytes: remaining.reduce((s, g) => s + g.bytes, 0),
-    status: `Removed ${what} from the catalog.`,
+    status: `Removed ${what} from the catalogue.`,
   });
   applyGridFilter();
   refreshSort();
@@ -690,7 +690,7 @@ export function openInDevelop(photoId: string): void {
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
-// The non-keepers of a group, reconciled against the live catalog: members the
+// The non-keepers of a group, reconciled against the live catalogue: members the
 // user deleted elsewhere are dropped, and if the keeper itself was removed we
 // re-elect the first survivor — so a bulk flag/remove can never act on a set
 // that no longer has a protected keeper.
