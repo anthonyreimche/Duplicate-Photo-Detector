@@ -713,35 +713,34 @@ var SENSITIVITY = [
   { value: "balanced", label: "Balanced", hint: "Recommended \u2014 catches most near-duplicates" },
   { value: "loose", label: "Loose", hint: "Aggressive \u2014 may include lookalikes" }
 ];
-var KIND_META = {
-  identical: { label: "Identical", color: "var(--color-flag-reject, #e06666)" },
-  similar: { label: "Similar", color: "var(--color-accent)" },
-  burst: { label: "Burst", color: "var(--color-label-yellow, #d6b13a)" },
-  rawjpeg: { label: "RAW+JPEG", color: "var(--color-label-green, #5aa463)" }
+var kindMeta = () => {
+  const { tokens } = api.ui;
+  return {
+    identical: { label: "Identical", color: tokens.labelRed },
+    similar: { label: "Similar", color: tokens.accent },
+    burst: { label: "Burst", color: tokens.labelYellow },
+    rawjpeg: { label: "RAW+JPEG", color: tokens.labelGreen }
+  };
 };
-var S = {
-  wrap: { padding: "10px", display: "flex", flexDirection: "column", gap: "10px", fontSize: "11px", color: "var(--color-text-primary)", userSelect: "none" },
-  rowLabel: { fontSize: "10px", textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--color-text-secondary)", display: "flex", justifyContent: "space-between", alignItems: "center" },
-  link: { cursor: "pointer", color: "var(--color-accent)", background: "none", border: "none", font: "inherit", fontSize: "10px", padding: 0 },
-  status: { color: "var(--color-text-secondary)", minHeight: "13px", lineHeight: 1.4 },
+var S;
+var makeStyles = ({ tokens }) => ({
+  wrap: { padding: "10px", display: "flex", flexDirection: "column", gap: "10px", fontSize: "11px", color: tokens.textPrimary, userSelect: "none" },
+  rowLabel: { fontSize: "10px", textTransform: "uppercase", letterSpacing: "0.05em", color: tokens.textSecondary, display: "flex", justifyContent: "space-between", alignItems: "center" },
+  status: { color: tokens.textSecondary, minHeight: "13px", lineHeight: 1.4 },
   actionRow: { display: "flex", flexWrap: "wrap", gap: "5px" },
   groups: { display: "flex", flexDirection: "column", gap: "8px", overflowY: "auto" },
   strip: { display: "flex", gap: "6px", flexWrap: "wrap" },
   tile: { position: "relative", width: "72px", cursor: "pointer", display: "flex", flexDirection: "column", gap: "2px" },
-  thumbBox: { position: "relative", width: "72px", height: "72px", borderRadius: "3px", overflow: "hidden", background: "var(--color-surface-3)", display: "flex", alignItems: "center", justifyContent: "center", border: "2px solid transparent" },
+  thumbBox: { position: "relative", width: "72px", height: "72px", borderRadius: "3px", overflow: "hidden", background: tokens.surface3, display: "flex", alignItems: "center", justifyContent: "center", border: "2px solid transparent" },
   thumbImg: { width: "100%", height: "100%", objectFit: "cover", display: "block" },
-  tileName: { fontSize: "9px", color: "var(--color-text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-  keepTag: { position: "absolute", top: "2px", left: "2px", background: "var(--color-accent)", color: "#fff", fontSize: "8px", fontWeight: 700, padding: "1px 4px", borderRadius: "3px", letterSpacing: "0.04em" },
-  openBtn: { position: "absolute", top: "2px", right: "2px", background: "rgba(0,0,0,0.55)", color: "#fff", border: "none", borderRadius: "3px", fontSize: "10px", lineHeight: 1, padding: "2px 4px", cursor: "pointer" },
-  rejectDot: { position: "absolute", bottom: "2px", right: "2px", width: "9px", height: "9px", borderRadius: "50%", background: "var(--color-flag-reject, #e06666)", border: "1px solid rgba(0,0,0,0.4)" },
-  empty: { padding: "14px 6px", fontSize: "10px", color: "var(--color-text-muted)", textAlign: "center", lineHeight: 1.5 }
-};
-function uiUnavailable() {
-  return h("div", { style: { padding: "10px", fontSize: "11px", color: "var(--color-text-muted)" } }, "Update Safelight to use this panel.");
-}
+  tileName: { fontSize: "9px", color: tokens.textMuted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  keepTag: { position: "absolute", top: "2px", left: "2px", background: tokens.accent, color: tokens.white, fontSize: "8px", fontWeight: 700, padding: "1px 4px", borderRadius: "3px", letterSpacing: "0.04em" },
+  openBtn: { position: "absolute", top: "2px", right: "2px", background: "rgba(0,0,0,0.55)", color: tokens.white, border: "none", borderRadius: "3px", fontSize: "10px", lineHeight: 1, padding: "2px 4px", cursor: "pointer" },
+  rejectDot: { position: "absolute", bottom: "2px", right: "2px", width: "9px", height: "9px", borderRadius: "50%", background: tokens.labelRed, border: "1px solid rgba(0,0,0,0.4)" },
+  empty: { padding: "14px 6px", fontSize: "10px", color: tokens.textMuted, textAlign: "center", lineHeight: 1.5 }
+});
 function DupPanel() {
-  if (!api.ui) return uiUnavailable();
-  const { Button, SegmentedControl, ProgressBar } = api.ui;
+  const { Button, SegmentedControl, ProgressBar, tokens } = api.ui;
   const { useState, useEffect } = React;
   const sstore = scanStore();
   const busy = sstore((s) => s.busy);
@@ -787,7 +786,7 @@ function DupPanel() {
         "div",
         { style: S.rowLabel },
         h("span", null, "Sensitivity"),
-        h("button", { style: S.link, onClick: () => api.preferences.open(ID), title: "All detection options" }, "Settings")
+        h(Button, { variant: "ghost", size: "sm", onClick: () => api.preferences.open(ID), title: "All detection options" }, "Settings")
       ),
       h(SegmentedControl, {
         value: sensitivity,
@@ -795,7 +794,7 @@ function DupPanel() {
         size: "sm",
         options: SENSITIVITY.map((opt) => ({ value: opt.value, label: opt.label, title: opt.hint }))
       }),
-      dirty ? h("div", { style: { fontSize: "9px", color: "var(--color-text-muted)" } }, "Settings changed \u2014 re-scan to apply.") : null
+      dirty ? h("div", { style: { fontSize: "9px", color: tokens.textMuted } }, "Settings changed \u2014 re-scan to apply.") : null
     ),
     // Status / summary
     status ? h("div", { style: S.status }, status) : null,
@@ -834,8 +833,8 @@ function DupPanel() {
   );
 }
 function GroupCard({ group, byId }) {
-  if (!api.ui) return uiUnavailable();
-  const { Card, Badge } = api.ui;
+  const { Card, Badge, Button, tokens } = api.ui;
+  const kinds = kindMeta();
   const reclaim = formatBytes(group.bytes);
   return h(
     Card,
@@ -847,13 +846,13 @@ function GroupCard({ group, byId }) {
         "div",
         { style: { display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" } },
         ...group.kinds.map(
-          (k) => h(Badge, { key: k, color: KIND_META[k].color }, KIND_META[k].label)
+          (k) => h(Badge, { key: k, color: kinds[k].color }, kinds[k].label)
         ),
-        h("span", { style: { flex: 1, color: "var(--color-text-secondary)" } }, `${group.memberIds.length} photos`),
-        h("span", { style: { color: "var(--color-text-muted)", fontSize: "10px" } }, `${reclaim} extra`),
+        h("span", { style: { flex: 1, color: tokens.textSecondary } }, `${group.memberIds.length} photos`),
+        h("span", { style: { color: tokens.textMuted, fontSize: "10px" } }, `${reclaim} extra`),
         h(
-          "button",
-          { style: { ...S.link, marginLeft: "4px" }, title: "Flag the non-keepers in this set as reject", onClick: () => flagNonKeepers(group.key) },
+          Button,
+          { variant: "ghost", size: "sm", title: "Flag the non-keepers in this set as reject", onClick: () => flagNonKeepers(group.key) },
           "Flag extras"
         )
       ),
@@ -873,7 +872,7 @@ function Tile({ photo, isKeeper, groupKey }) {
   const rejected = photo.flag === "reject";
   const boxStyle = {
     ...S.thumbBox,
-    borderColor: isKeeper ? "var(--color-accent)" : "transparent",
+    borderColor: isKeeper ? api.ui.tokens.accent : "transparent",
     opacity: rejected && !isKeeper ? 0.5 : 1
   };
   const folder = photo.folder ? photo.folder + "/" : "";
@@ -892,7 +891,7 @@ Click to make this the keeper \xB7 \u2197 to open`,
     h(
       "div",
       { style: boxStyle },
-      photo.thumbnailUrl ? h("img", { src: photo.thumbnailUrl, style: S.thumbImg, draggable: false, alt: photo.filename }) : h("span", { style: { fontSize: "16px", color: "var(--color-text-muted)" } }, photo.decodeError ? "\u26A0" : "\u25A2"),
+      photo.thumbnailUrl ? h("img", { src: photo.thumbnailUrl, style: S.thumbImg, draggable: false, alt: photo.filename }) : h("span", { style: { fontSize: "16px", color: api.ui.tokens.textMuted } }, photo.decodeError ? "\u26A0" : "\u25A2"),
       isKeeper ? h("span", { style: S.keepTag }, "KEEP") : null,
       h(
         "button",
@@ -914,6 +913,7 @@ Click to make this the keeper \xB7 \u2197 to open`,
 function activate(_api2) {
   api = _api2;
   React = api.react;
+  S = makeStyles(api.ui);
   initScan(api);
   registerSort();
   api.registerPanel({

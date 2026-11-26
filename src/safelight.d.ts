@@ -159,7 +159,7 @@ export interface SafelightAPI {
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   components: Record<string, any>;
-  ui?: {
+  ui: {
     Button: ComponentType;
     Select: ComponentType;
     TextInput: ComponentType;
