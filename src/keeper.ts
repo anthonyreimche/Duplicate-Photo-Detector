@@ -19,7 +19,8 @@ export interface PhotoLite {
   fileSize: number;
   rating: number;
   flag: string;
-  dateCreated: number;
+  /** EXIF capture time, epoch ms; null without one. */
+  captured: number | null;
   dateImported: number;
 }
 
@@ -61,6 +62,15 @@ function qualityCascade(a: PhotoLite, b: PhotoLite, preferRaw: boolean): number 
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; // stable final tiebreak
 }
 
+/** Orders by capture time, newest or oldest first. A photo with no capture time
+ *  is neither the newest nor the oldest: its only date is when it was imported. */
+function byCapture(a: PhotoLite, b: PhotoLite, newestFirst: boolean): number {
+  if (a.captured === null || b.captured === null) {
+    return (a.captured === null ? 1 : 0) - (b.captured === null ? 1 : 0);
+  }
+  return newestFirst ? b.captured - a.captured : a.captured - b.captured;
+}
+
 function ruleScore(a: PhotoLite, b: PhotoLite, rule: KeeperRule): number {
   switch (rule) {
     case "rating":
@@ -68,9 +78,9 @@ function ruleScore(a: PhotoLite, b: PhotoLite, rule: KeeperRule): number {
     case "largest":
       return b.fileSize - a.fileSize;
     case "newest":
-      return (b.dateCreated || 0) - (a.dateCreated || 0);
+      return byCapture(a, b, true);
     case "oldest":
-      return (a.dateCreated || 0) - (b.dateCreated || 0);
+      return byCapture(a, b, false);
     case "best":
     default:
       return b.rating - a.rating; // "best" leads on rating, then the cascade

@@ -5,6 +5,7 @@
 // detection/keeper/action logic lives in the sibling modules; this file is the
 // registration glue and the panel UI.
 
+import type { Attributes, ComponentType, JSX, ReactElement, ReactNode } from "react";
 import type { SafelightAPI, CatalogPhoto } from "./safelight";
 import type { DupGroup, GroupKind } from "./scan";
 import {
@@ -17,8 +18,9 @@ import {
   flagNonKeepers,
   clearFlags,
   selectNonKeepers,
-  removeNonKeepersFromCatalog,
   openInDevelop,
+  watchSortDirection,
+  watchUserFlags,
   configChangedSinceScan,
   clearCache,
   formatBytes,
@@ -26,83 +28,107 @@ import {
 
 const ID = "com.safelight.duplicate-detector";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let api: SafelightAPI = null as any;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let React: any = null;
+let api!: SafelightAPI;
+let stopSortWatch: (() => void) | null = null;
+let stopFlagWatch: (() => void) | null = null;
 
-/** esbuild JSX factory (jsxFactory "h"). */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function h(type: any, props?: any, ...children: any[]): any {
-  return React.createElement(type, props, ...children);
+/** esbuild JSX factory (jsxFactory "h"). Children come as arguments, so a
+ *  component's props are checked without its `children`. */
+function h<K extends keyof JSX.IntrinsicElements>(
+  type: K,
+  props?: JSX.IntrinsicElements[K] | null,
+  ...children: ReactNode[]
+): ReactElement;
+function h<P extends object>(
+  type: ComponentType<P>,
+  props?: (Attributes & Omit<P, "children">) | null,
+  ...children: ReactNode[]
+): ReactElement;
+function h(type: string | ComponentType<object>, props?: object | null, ...children: ReactNode[]): ReactElement {
+  return api.react.createElement(type, props, ...children);
 }
 
 const cat = () => api.stores.useCatalogStore;
-
-/** Flat inline-style object (we never import React's own CSSProperties type). */
-type CSS = { [k: string]: string | number };
 
 // ── Sensitivity presets shown in the panel (mirror scan.ts) ──────────────────
 const SENSITIVITY = [
   { value: "exact", label: "Exact", hint: "Only near-identical copies and re-imports" },
   { value: "strict", label: "Strict", hint: "Very close matches" },
-  { value: "balanced", label: "Balanced", hint: "Recommended — catches most near-duplicates" },
-  { value: "loose", label: "Loose", hint: "Aggressive — may include lookalikes" },
+  { value: "balanced", label: "Balanced", hint: "Recommended: catches most near-duplicates" },
+  { value: "loose", label: "Loose", hint: "Aggressive: may include lookalikes" },
 ];
 
 const kindMeta = (): Record<GroupKind, { label: string; color: string }> => {
   const { tokens } = api.ui;
   return {
     identical: { label: "Identical", color: tokens.labelRed },
-    similar: { label: "Similar", color: tokens.accent },
+    similar: { label: "Similar", color: tokens.labelBlue },
     burst: { label: "Burst", color: tokens.labelYellow },
     rawjpeg: { label: "RAW+JPEG", color: tokens.labelGreen },
   };
 };
 
-// ── Styles (inline, on the ui tokens — runtime bundles aren't Tailwind-scanned) ─
-// Generic controls (buttons, segmented control, progress bar, cards, badges) now
-// come from the shared core UI kit (api.ui) so they match the app exactly. Only
-// the domain-specific bits below — the thumbnail strip, keeper tags, etc. — stay
-// hand-rolled.
-let S: Record<string, CSS>;
+const TILE = 64;
 
-const makeStyles = ({ tokens }: { tokens: Record<string, string> }): Record<string, CSS> => ({
-  wrap: { padding: "10px", display: "flex", flexDirection: "column", gap: "10px", fontSize: "11px", color: tokens.textPrimary, userSelect: "none" },
-  rowLabel: { fontSize: "10px", textTransform: "uppercase", letterSpacing: "0.05em", color: tokens.textSecondary, display: "flex", justifyContent: "space-between", alignItems: "center" },
-  status: { color: tokens.textSecondary, minHeight: "13px", lineHeight: 1.4 },
-  actionRow: { display: "flex", flexWrap: "wrap", gap: "5px" },
-  groups: { display: "flex", flexDirection: "column", gap: "8px", overflowY: "auto" },
-  strip: { display: "flex", gap: "6px", flexWrap: "wrap" },
-  tile: { position: "relative", width: "72px", cursor: "pointer", display: "flex", flexDirection: "column", gap: "2px" },
-  thumbBox: { position: "relative", width: "72px", height: "72px", borderRadius: "3px", overflow: "hidden", background: tokens.surface3, display: "flex", alignItems: "center", justifyContent: "center", border: "2px solid transparent" },
-  thumbImg: { width: "100%", height: "100%", objectFit: "cover", display: "block" },
-  tileName: { fontSize: "9px", color: tokens.textMuted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-  keepTag: { position: "absolute", top: "2px", left: "2px", background: tokens.accent, color: tokens.white, fontSize: "8px", fontWeight: 700, padding: "1px 4px", borderRadius: "3px", letterSpacing: "0.04em" },
-  openBtn: { position: "absolute", top: "2px", right: "2px", background: "rgba(0,0,0,0.55)", color: tokens.white, border: "none", borderRadius: "3px", fontSize: "10px", lineHeight: 1, padding: "2px 4px", cursor: "pointer" },
-  rejectDot: { position: "absolute", bottom: "2px", right: "2px", width: "9px", height: "9px", borderRadius: "50%", background: tokens.labelRed, border: "1px solid rgba(0,0,0,0.4)" },
-  empty: { padding: "14px 6px", fontSize: "10px", color: tokens.textMuted, textAlign: "center", lineHeight: 1.5 },
-});
+// ── Sensitivity: segments while they fit, a Select in a rail too narrow ──────
+function SensitivityControl({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { SegmentedControl, Select } = api.ui;
+  const { useEffect, useRef, useState } = api.react;
+  const box = useRef<HTMLDivElement>(null);
+  // The width the segments need, once they were seen not to fit; 0 while they fit.
+  const [needed, setNeeded] = useState(0);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(() => {
+      setNeeded((n) => {
+        if (n > 0) return el.clientWidth >= n ? 0 : n;
+        const segments = el.firstElementChild;
+        return segments && segments.scrollWidth > segments.clientWidth ? segments.scrollWidth : 0;
+      });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const current = SENSITIVITY.find((o) => o.value === value);
+  return h(
+    "div",
+    { ref: box },
+    needed > 0
+      ? h(Select, {
+          value,
+          onChange,
+          ariaLabel: "Sensitivity",
+          title: current?.hint,
+          options: SENSITIVITY.map((o) => ({ value: o.value, label: o.label })),
+        })
+      : h(SegmentedControl, {
+          value,
+          onChange,
+          size: "sm",
+          options: SENSITIVITY.map((o) => ({ value: o.value, label: o.label, title: o.hint })),
+        }),
+  );
+}
 
 // ── The panel ────────────────────────────────────────────────────────────────
 function DupPanel() {
-  const { Button, SegmentedControl, ProgressBar, tokens } = api.ui;
-  const { useState, useEffect } = React;
+  const { Button, ProgressBar, Section, Stack, Row, tokens } = api.ui;
+  const { useState, useEffect } = api.react;
   const sstore = scanStore();
 
-  const busy: boolean = sstore((s: { busy: boolean }) => s.busy);
-  const progress = sstore((s: { progress: { done: number; total: number } | null }) => s.progress);
-  const groups: DupGroup[] = sstore((s: { groups: DupGroup[] }) => s.groups);
-  const status: string = sstore((s: { status: string }) => s.status);
-  const scannedAt = sstore((s: { scannedAt: number | null }) => s.scannedAt);
-  const showOnly: boolean = sstore((s: { showOnlyDuplicates: boolean }) => s.showOnlyDuplicates);
-  const reclaimable: number = sstore((s: { reclaimableBytes: number }) => s.reclaimableBytes);
+  const busy = sstore((s) => s.busy);
+  const progress = sstore((s) => s.progress);
+  const groups = sstore((s) => s.groups);
+  const status = sstore((s) => s.status);
+  const scannedAt = sstore((s) => s.scannedAt);
+  const showOnly = sstore((s) => s.showOnlyDuplicates);
+  const canUndoFlags = sstore((s) => s.canUndoFlags);
 
-  const photos: CatalogPhoto[] = cat()((s: { photos: CatalogPhoto[] }) => s.photos);
+  const photos = cat()((s) => s.photos);
 
-  // Re-render when this extension's settings change (any window).
   const [, setTick] = useState(0);
-  useEffect(() => api.settings.onChange(() => setTick((t: number) => t + 1)), []);
+  useEffect(() => api.settings.onChange(() => setTick((t) => t + 1)), []);
 
   const sensitivity: string = api.settings.get("sensitivity", "balanced");
   const byId = new Map(photos.map((p) => [p.id, p]));
@@ -119,182 +145,195 @@ function DupPanel() {
 
   const setSensitivity = (v: string) => api.settings.set("sensitivity", v);
 
+  // The dock sets no text size, so the panel's own text would fall to 16px.
+  // Core's own small-text class, which Larger text raises on every core from
+  // 3.2.0; the --sl-text-sm variable it maps to exists only from 3.2.9.
   return h(
     "div",
-    { style: S.wrap },
-
-    // Scan button + progress
+    { className: "text-[11px]" },
     h(
-      Button,
-      {
-        variant: "primary",
-        full: true,
-        disabled: busy,
-        onClick: () => scan(),
-        title: "Fingerprint every photo in the catalogue and group duplicates",
-      },
-      busy && progress ? `Scanning ${progress.done}/${progress.total}…` : scannedAt ? "Re-scan Library" : "Scan Library",
-    ),
-    busy && progress
-      ? h(ProgressBar, { value: progress.total ? progress.done / progress.total : 0 })
-      : null,
-
-    // Sensitivity
-    h(
-      "div",
-      { style: { display: "flex", flexDirection: "column", gap: "4px" } },
+      Stack,
+      { gap: 10, style: { padding: 12, color: tokens.textPrimary } },
       h(
-        "div",
-        { style: S.rowLabel },
-        h("span", null, "Sensitivity"),
-        h(Button, { variant: "ghost", size: "sm", onClick: () => api.preferences.open(ID), title: "All detection options" }, "Settings"),
+        Button,
+        {
+          variant: "primary",
+          full: true,
+          disabled: busy,
+          onClick: () => scan(),
+          title: "Fingerprint every photo in the catalogue and group duplicates. Runs on this machine over the catalogue's previews.",
+        },
+        busy && progress ? `Scanning ${progress.done}/${progress.total}…` : scannedAt ? "Re-scan Library" : "Scan Library",
       ),
-      h(SegmentedControl, {
-        value: sensitivity,
-        onChange: (v: string) => setSensitivity(v),
-        size: "sm",
-        options: SENSITIVITY.map((opt) => ({ value: opt.value, label: opt.label, title: opt.hint })),
-      }),
-      dirty ? h("div", { style: { fontSize: "9px", color: tokens.textMuted } }, "Settings changed — re-scan to apply.") : null,
-    ),
-
-    // Status / summary
-    status ? h("div", { style: S.status }, status) : null,
-
-    // Bulk actions (also shown when the "Only duplicates" filter is on with no
-    // groups, so its off switch is always reachable).
-    liveGroups.length > 0 || showOnly
-      ? h(
-          "div",
-          { style: S.actionRow },
-          h(
+      busy && progress
+        ? h(ProgressBar, { value: progress.total ? progress.done / progress.total : 0 })
+        : null,
+      h(
+        Section,
+        {
+          title: "Sensitivity",
+          right: h(
             Button,
             {
+              variant: "ghost",
               size: "sm",
-              active: showOnly,
-              onClick: () => toggleShowOnlyDuplicates(),
-              title: "Hide everything except duplicates in the Library grid",
+              onClick: () => api.preferences.open(ID),
+              title: "All detection options: looser sensitivity, burst and RAW+JPEG grouping",
             },
-            showOnly ? "✓ Only duplicates" : "Only duplicates",
+            "Settings",
           ),
-          h(Button, { size: "sm", onClick: () => selectNonKeepers(), title: "Select every non-keeper in the grid" }, "Select extras"),
-          h(Button, { size: "sm", onClick: () => flagNonKeepers(), title: "Flag every non-keeper as reject (reversible)" }, "Flag extras ⚑"),
-          h(Button, { size: "sm", onClick: () => clearFlags(), title: "Clear reject flags set by the buttons above" }, "Undo flags"),
-        )
-      : null,
+        },
+        h(SensitivityControl, { value: sensitivity, onChange: setSensitivity }),
+        dirty ? h("div", { style: { color: tokens.textMuted } }, "Settings changed — re-scan to apply.") : null,
+      ),
+      status ? h("div", { style: { color: tokens.textSecondary, minHeight: 13, lineHeight: 1.4 } }, status) : null,
 
-    // Groups
-    liveGroups.length > 0
-      ? h(
-          "div",
-          { style: S.groups },
-          ...liveGroups.map((g) => h(GroupCard, { key: g.key, group: g, byId })),
-        )
-      : scannedAt !== null && !busy
-        ? h("div", { style: S.empty }, "No duplicates at this sensitivity. Try a looser setting, or enable bursts / RAW+JPEG in Settings.")
-        : h(
-            "div",
-            { style: S.empty },
-            "Scan your Library to find duplicate and near-duplicate photos.",
-            h("br"),
-            h("br"),
-            "Detection runs entirely on your machine over the previews already in your catalogue.",
-          ),
+      // Bulk actions (also shown when the "Only duplicates" filter is on with no
+      // groups, so its off switch is always reachable).
+      liveGroups.length > 0 || showOnly
+        ? h(
+            Row,
+            { gap: 5, wrap: true },
+            h(
+              Button,
+              {
+                size: "sm",
+                active: showOnly,
+                onClick: () => toggleShowOnlyDuplicates(),
+                title: "Hide everything except duplicates in the Library grid",
+              },
+              showOnly ? "✓ Only duplicates" : "Only duplicates",
+            ),
+            h(Button, { size: "sm", onClick: () => selectNonKeepers(), title: "Select every non-keeper in the grid" }, "Select extras"),
+            h(
+              Button,
+              {
+                size: "sm",
+                onClick: () => flagNonKeepers(),
+                title: "Flag every non-keeper as reject (reversible). Review them with the Library's reject filter.",
+              },
+              "Flag extras ⚑",
+            ),
+            h(
+              Button,
+              {
+                size: "sm",
+                disabled: !canUndoFlags,
+                onClick: () => clearFlags(),
+                title: "Put back the reject flags the Flag extras buttons set. A reject you set yourself stays.",
+              },
+              "Undo flags",
+            ),
+          )
+        : null,
+
+      liveGroups.length > 0
+        ? h(
+            Stack,
+            { gap: 8, style: { overflowY: "auto" } },
+            ...liveGroups.map((g) => h(GroupCard, { key: g.key, group: g, byId })),
+          )
+        : null,
+    ),
   );
 }
 
 // ── One duplicate set ────────────────────────────────────────────────────────
 function GroupCard({ group, byId }: { group: DupGroup; byId: Map<string, CatalogPhoto> }) {
-  const { Card, Badge, Button, tokens } = api.ui;
+  const { Card, Badge, Button, Stack, Row, tokens } = api.ui;
   const kinds = kindMeta();
-  const reclaim = formatBytes(group.bytes);
+  // No-break spaces inside each piece: a narrow card wraps the line after the
+  // dot or before "extra", never inside the count or the size.
+  const count = `${group.memberIds.length}\u00a0photos\u00a0· ${formatBytes(group.bytes)} extra`;
   return h(
     Card,
     null,
     h(
-      "div",
-      { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+      Stack,
+      { gap: 6 },
+      // Flag extras rides on the badge row so the count line below gets the
+      // card's full width: beside the button it wrapped to three lines.
       h(
-        "div",
-        { style: { display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" } },
-        ...group.kinds.map((k) =>
-          h(Badge, { key: k, color: kinds[k].color }, kinds[k].label),
-        ),
-        h("span", { style: { flex: 1, color: tokens.textSecondary } }, `${group.memberIds.length} photos`),
-        h("span", { style: { color: tokens.textMuted, fontSize: "10px" } }, `${reclaim} extra`),
+        Row,
+        { gap: 5, align: "flex-start", justify: "space-between" },
+        h(Row, { gap: 5, wrap: true }, ...group.kinds.map((k) => h(Badge, { key: k, color: kinds[k].color }, kinds[k].label))),
         h(
           Button,
-          { variant: "ghost", size: "sm", title: "Flag the non-keepers in this set as reject", onClick: () => flagNonKeepers(group.key) },
+          {
+            variant: "ghost",
+            size: "sm",
+            style: { flexShrink: 0 },
+            title: "Flag the non-keepers in this set as reject (reversible)",
+            onClick: () => flagNonKeepers(group.key),
+          },
           "Flag extras",
         ),
       ),
+      h("div", { style: { color: tokens.textSecondary } }, count),
+      // Its own listbox: core's cell takes focus when it turns active only from
+      // an option in the same listbox, so a keeper change in another set, or
+      // the grid's active photo moving, leaves focus where it was.
       h(
         "div",
-        { style: S.strip },
-        ...group.memberIds.map((id) => {
-          const p = byId.get(id);
-          if (!p) return null;
-          return h(Tile, { key: id, photo: p, isKeeper: id === group.keeperId, groupKey: group.key });
-        }),
+        { role: "listbox", "aria-label": "Photos in this set" },
+        h(
+          Row,
+          { gap: 5, wrap: true, align: "flex-start" },
+          ...group.memberIds.map((id) => {
+            const p = byId.get(id);
+            if (!p) return null;
+            return h(Tile, { key: id, photo: p, isKeeper: id === group.keeperId, groupKey: group.key });
+          }),
+        ),
       ),
     ),
   );
 }
 
 function Tile({ photo, isKeeper, groupKey }: { photo: CatalogPhoto; isKeeper: boolean; groupKey: string }) {
-  const rejected = photo.flag === "reject";
-  const boxStyle: CSS = {
-    ...S.thumbBox,
-    borderColor: isKeeper ? api.ui.tokens.accent : "transparent",
-    opacity: rejected && !isKeeper ? 0.5 : 1,
+  const { Badge, Button, Stack, Row } = api.ui;
+  const { Thumbnail } = api.components;
+  const name = `${photo.folder ? photo.folder + "/" : ""}${photo.filename}`;
+  const makeKeeper = () => {
+    if (!isKeeper) setKeeper(groupKey, photo.id);
   };
-  const folder = photo.folder ? photo.folder + "/" : "";
   return h(
     "div",
-    {
-      style: S.tile,
-      title: isKeeper
-        ? `Keeper · ${folder}${photo.filename}`
-        : `${folder}${photo.filename}\nClick to make this the keeper · ↗ to open`,
-      // Click = make keeper. Opening in Develop is the explicit ↗ button only,
-      // so a click never doubles as an accidental keeper reassignment.
-      onClick: () => {
-        if (!isKeeper) setKeeper(groupKey, photo.id);
-      },
-    },
+    { title: isKeeper ? `Keeper · ${name}` : `${name}\nClick to make this the keeper` },
     h(
-      "div",
-      { style: boxStyle },
-      photo.thumbnailUrl
-        ? h("img", { src: photo.thumbnailUrl, style: S.thumbImg, draggable: false, alt: photo.filename })
-        : h("span", { style: { fontSize: "16px", color: api.ui.tokens.textMuted } }, photo.decodeError ? "⚠" : "▢"),
-      isKeeper ? h("span", { style: S.keepTag }, "KEEP") : null,
+      Stack,
+      { gap: 2, style: { width: TILE } },
+      // The cell's open action (double-click, Enter) makes it the keeper too;
+      // opening in Develop is the separate ↗ control, since each click of a
+      // double-click on a non-keeper already makes it the keeper. No
+      // onRatingChange: at this size the cell's star row covers its centre,
+      // and live stars would take the keeper click.
+      h(Thumbnail, {
+        photo,
+        size: TILE,
+        selected: false,
+        active: isKeeper,
+        onClick: makeKeeper,
+        onDoubleClick: makeKeeper,
+      }),
       h(
-        "button",
-        {
-          style: S.openBtn,
-          title: "Open in Develop",
-          onClick: (e: MouseEvent) => {
-            e.stopPropagation();
-            openInDevelop(photo.id);
-          },
-        },
-        "↗",
+        Row,
+        { gap: 4, justify: "space-between" },
+        isKeeper ? h(Badge, null, "Keep") : h("span"),
+        h(Button, { variant: "ghost", size: "sm", title: "Open in Develop", onClick: () => openInDevelop(photo.id) }, "↗"),
       ),
-      rejected ? h("span", { style: S.rejectDot }) : null,
     ),
-    h("span", { style: S.tileName }, photo.filename),
   );
 }
 
 // ── Activation ───────────────────────────────────────────────────────────────
 export function activate(_api: SafelightAPI): void {
   api = _api;
-  React = api.react;
-  S = makeStyles(api.ui);
 
   initScan(api);
   registerSort(); // "Duplicate group" order (empty until the first scan)
+  stopSortWatch = watchSortDirection();
+  stopFlagWatch = watchUserFlags();
 
   api.registerPanel({
     id: `${ID}.panel`,
@@ -310,10 +349,6 @@ export function activate(_api: SafelightAPI): void {
     defaultCombo: "Ctrl+Shift+D",
     handler: () => scan(),
   });
-
-  // Re-fingerprint on the next scan if a relevant setting changed materially.
-  // (Hashes are content-keyed, so only a sensitivity/threshold change needs a
-  // recompute — handled by re-running scan; cache stays valid across re-scans.)
 
   api.registerSettings({
     title: "Duplicate Photo Detector",
@@ -342,14 +377,14 @@ export function activate(_api: SafelightAPI): void {
         label: "Group RAW+JPEG pairs",
         type: "boolean",
         default: true,
-        hint: "Treat a RAW and its same-name JPEG (shoot RAW+JPEG) as one set.",
+        hint: "Treat a RAW and its same-name JPEG (shoot RAW+JPEG) as one set. Same-name files with no RAW among them group only if the pictures match.",
       },
       {
         key: "groupBursts",
         label: "Group burst frames",
         type: "boolean",
         default: false,
-        hint: "Also group shots taken in rapid succession on the same camera, even if the content differs.",
+        hint: "Also group shots taken in rapid succession on the same camera, even if the content differs. Only photos whose EXIF records the camera and the capture time can be burst frames.",
       },
       {
         key: "burstSeconds",
@@ -373,14 +408,14 @@ export function activate(_api: SafelightAPI): void {
         label: "Colour guard",
         type: "boolean",
         default: true,
-        hint: "Require similar average colour before merging on shape alone (reduces false matches between flat frames).",
+        hint: "Require similar colours, overall and across the frame, before merging on shape alone (reduces false matches between flat or low-detail frames).",
       },
       {
         key: "keeperRule",
         label: "Keep the…",
         type: "select",
         default: "best",
-        hint: "Which photo in each set is marked the keeper.",
+        hint: "Which photo in each set is marked the keeper. Newest and Oldest go by the capture time in each photo's EXIF; a photo without one is never the newest or the oldest.",
         options: [
           { value: "best", label: "Best — highest rated, then highest resolution/size" },
           { value: "rating", label: "Highest rated" },
@@ -402,6 +437,10 @@ export function activate(_api: SafelightAPI): void {
 
 export function deactivate(): void {
   clearCache();
+  stopSortWatch?.();
+  stopSortWatch = null;
+  stopFlagWatch?.();
+  stopFlagWatch = null;
   // The host sweeps the panel, grid filter, library sort, keybinding and
   // settings this extension registered when it is disabled or uninstalled.
 }

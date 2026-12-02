@@ -4,13 +4,12 @@
 // build a duplicate graph from three independent signals → union-find into sets
 // → pick a keeper per set → summarize. Everything the panel shows or acts on is
 // derived here. No file is ever deleted: the strongest action is flagging the
-// non-keepers "reject" (fully reversible) or removing them from the catalogue
-// (which never touches the files on disk).
+// non-keepers "reject", which is fully reversible.
 
-import { avgColor, colorDistance, dHash, hamming, toGray, type Hash } from "./hash.ts";
+import { avgColor, colorDistance, colorLayout, dHash, hamming, layoutDelta, layoutDistance, toGray, type Hash } from "./hash.ts";
 import { UnionFind, bandBuckets } from "./cluster.ts";
 import { pickKeeper, isRaw, type KeeperRule, type PhotoLite } from "./keeper.ts";
-import type { CatalogPhoto, CatalogStoreState, SafelightAPI, StoreApi } from "./safelight";
+import type { AppStore, CatalogPhoto, CatalogState, SafelightAPI, UIState } from "./safelight";
 
 // ── Tunables ─────────────────────────────────────────────────────────────────
 const SAMPLE = 32; // thumbnail is drawn to SAMPLE×SAMPLE before hashing
@@ -27,6 +26,19 @@ const SENSITIVITY_BITS: Record<string, number> = {
   loose: 18,
 };
 const COLOR_GUARD_MAX = 48; // max per-channel avg-colour delta to allow a visual merge
+// Max per-channel difference between two frames' 4×4 colour layouts once their
+// overall colour shift is taken out. Low-detail frames share gradient hashes by
+// chance; where their colours sit tells them apart, while a re-export, an
+// exposure change or a slight crop of one picture stays well under it.
+const LAYOUT_GUARD_MAX = 64;
+// Two photos are copies of one image, not versions of it, when their gradient
+// hashes are as close as the Exact preset asks and no cell of their colour
+// layouts differs by more than IDENTICAL_LAYOUT_MAX. A re-save or a format
+// change can flip a few hash bits, since the 32 px sample is drawn from a
+// preview several times larger, but stays within the layout limit; an
+// exposure, colour or monochrome edit, which can keep the hash, does not.
+const IDENTICAL_BITS = SENSITIVITY_BITS.exact;
+const IDENTICAL_LAYOUT_MAX = 4;
 
 // ── Types ──────────────────────────────────────────────────────────────────--
 export type GroupKind = "identical" | "similar" | "burst" | "rawjpeg";
@@ -34,7 +46,9 @@ export type GroupKind = "identical" | "similar" | "burst" | "rawjpeg";
 export interface DupGroup {
   /** Stable-ish key derived from the sorted member ids. */
   key: string;
-  memberIds: string[]; // keeper first, then by filename
+  /** The scan's keeper first, then by filename. A keeper picked later keeps
+   *  this order, so no cell moves under the pointer that picked it. */
+  memberIds: string[];
   keeperId: string;
   kinds: GroupKind[]; // why these were grouped (may be several)
   /** Reclaimable bytes = total file size of the non-keepers. */
@@ -53,6 +67,8 @@ export interface ScanState {
   showOnlyDuplicates: boolean;
   /** Settings signature of the last scan, to nudge "re-scan to apply". */
   configSig: string;
+  /** Some reject the Flag extras buttons set is still in place to put back. */
+  canUndoFlags: boolean;
 }
 
 interface HashEntry {
@@ -60,6 +76,7 @@ interface HashEntry {
   hashable: boolean;
   dhash: Hash;
   color: [number, number, number];
+  layout: number[];
 }
 
 interface Item {
@@ -69,7 +86,7 @@ interface Item {
 
 // ── Module state ───────────────────────────────────────────────────────────--
 let _api: SafelightAPI | null = null;
-let store: StoreApi<ScanState> | null = null;
+let store: AppStore<ScanState> | null = null;
 const cache = new Map<string, HashEntry>(); // photo.id → fingerprint (session-lived)
 
 // Membership + ordering derived from the last scan; read by the grid filter and
@@ -77,6 +94,9 @@ const cache = new Map<string, HashEntry>(); // photo.id → fingerprint (session
 let dupIds = new Set<string>();
 let nonKeeperIds: string[] = [];
 const sortRank = new Map<string, [number, number]>(); // id → [groupIndex, withinIndex]
+// Photos the Flag extras buttons turned from unflagged to reject, so Undo flags
+// puts back only those and never a reject the user set.
+const panelRejects = new Set<string>();
 
 const GRID_FILTER_ID = "com.safelight.duplicate-detector.filter";
 const SORT_ID = "com.safelight.duplicate-detector.sort";
@@ -127,8 +147,9 @@ function configSig(c: Cfg): string {
 }
 
 // ── Store ──────────────────────────────────────────────────────────────────--
-export function initScan(api: SafelightAPI): StoreApi<ScanState> {
+export function initScan(api: SafelightAPI): AppStore<ScanState> {
   _api = api;
+  panelRejects.clear();
   store = api.stores.create<ScanState>(() => ({
     busy: false,
     progress: null,
@@ -139,16 +160,17 @@ export function initScan(api: SafelightAPI): StoreApi<ScanState> {
     reclaimableBytes: 0,
     showOnlyDuplicates: false,
     configSig: "",
+    canUndoFlags: false,
   }));
   return store;
 }
 
-export function scanStore(): StoreApi<ScanState> {
+export function scanStore(): AppStore<ScanState> {
   if (!store) throw new Error("[duplicate-detector] store used before activate()");
   return store;
 }
 
-function cat(): CatalogStoreState {
+function cat(): CatalogState {
   return _api!.stores.useCatalogStore.getState();
 }
 
@@ -160,30 +182,30 @@ export function configChangedSinceScan(): boolean {
 
 // ── Fingerprinting ─────────────────────────────────────────────────────────--
 function sigOf(p: CatalogPhoto): string {
-  // Includes the preview's object URL: core mints a fresh URL whenever it
-  // rebuilds a photo's thumbnail (replaceThumbnail / rotatePhotos), so a
-  // cross-window edit invalidates the cached fingerprint instead of reusing a
-  // hash computed from the superseded preview.
-  return `${p.fileSize}:${p.width}x${p.height}:${p.mimeType}:${p.thumbnailUrl ?? ""}`;
+  // Includes the rotation and the edit the stored preview was drawn with: core
+  // rebuilds the preview on a turn or an edit, so either (in any window)
+  // invalidates the cached fingerprint instead of reusing a hash computed from
+  // the superseded preview. A turn is stored before its preview, so the
+  // preview's own rotation decides.
+  return `${p.fileSize}:${p.width}x${p.height}:${p.mimeType}:${p.previewRotation ?? p.rotation}:${p.previewEdit ?? ""}`;
 }
 
 const UNHASHABLE: Omit<HashEntry, "sig"> = {
   hashable: false,
   dhash: 0n,
   color: [0, 0, 0],
+  layout: [],
 };
 
+// Read from the project, not the record: core releases thumbnailBlob and
+// thumbnailUrl for photos far from view, so a whole-catalogue scan would
+// otherwise miss them.
 async function blobOf(p: CatalogPhoto): Promise<Blob | null> {
-  if (p.thumbnailBlob) return p.thumbnailBlob;
-  if (p.thumbnailUrl) {
-    try {
-      const res = await fetch(p.thumbnailUrl);
-      if (res.ok) return await res.blob();
-    } catch {
-      /* fall through to unhashable */
-    }
+  try {
+    return await _api!.catalog.readPreview(p.id);
+  } catch {
+    return null;
   }
-  return null;
 }
 
 async function fingerprint(p: CatalogPhoto, sig: string): Promise<HashEntry> {
@@ -208,6 +230,7 @@ async function fingerprint(p: CatalogPhoto, sig: string): Promise<HashEntry> {
       hashable: true,
       dhash: dHash(gray, SAMPLE),
       color: avgColor(data, SAMPLE),
+      layout: colorLayout(data, SAMPLE),
     };
   } catch {
     return { sig, ...UNHASHABLE };
@@ -232,8 +255,16 @@ async function mapPool<T>(items: T[], n: number, fn: (item: T, idx: number) => P
 function visualClose(a: Item, b: Item, threshold: number, colorGuard: boolean): boolean {
   if (!a.entry.hashable || !b.entry.hashable) return false;
   if (hamming(a.entry.dhash, b.entry.dhash) > threshold) return false;
-  if (colorGuard && colorDistance(a.entry.color, b.entry.color) > COLOR_GUARD_MAX) return false;
-  return true;
+  if (!colorGuard) return true;
+  if (colorDistance(a.entry.color, b.entry.color) > COLOR_GUARD_MAX) return false;
+  return layoutDistance(a.entry.layout, b.entry.layout) <= LAYOUT_GUARD_MAX;
+}
+
+function identical(a: Item, b: Item): boolean {
+  return (
+    hamming(a.entry.dhash, b.entry.dhash) <= IDENTICAL_BITS &&
+    layoutDelta(a.entry.layout, b.entry.layout) <= IDENTICAL_LAYOUT_MAX
+  );
 }
 
 function baseName(filename: string): string {
@@ -243,24 +274,26 @@ function baseName(filename: string): string {
   return (dot >= 0 ? name.slice(0, dot) : name).toLowerCase();
 }
 
-/** Parse EXIF "YYYY:MM:DD HH:MM:SS" to epoch ms, else fall back to dateCreated. */
-function captureMs(p: CatalogPhoto): number {
+/** EXIF "YYYY:MM:DD HH:MM:SS" as epoch ms, or null without one. Never
+ *  dateCreated: without a capture time that is the import time, and a batch
+ *  imported together would read as one burst. */
+function captureMs(p: CatalogPhoto): number | null {
   const raw = p.exif?.dateTimeOriginal;
-  if (typeof raw === "string") {
-    const m = raw.match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
-    if (m) {
-      const [, Y, Mo, D, H, Mi, S] = m;
-      // Local-time basis to match core's parseExifDate (and the dateCreated
-      // fallback), so EXIF and no-EXIF frames are diffed on the same clock.
-      const t = new Date(+Y, +Mo - 1, +D, +H, +Mi, +S).getTime();
-      if (Number.isFinite(t)) return t;
-    }
-  }
-  return p.dateCreated || 0;
+  if (typeof raw !== "string") return null;
+  const m = raw.match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+  if (!m) return null;
+  const [, Y, Mo, D, H, Mi, S] = m;
+  // Local time, as core's parseExifDate reads it.
+  const t = new Date(+Y, +Mo - 1, +D, +H, +Mi, +S).getTime();
+  return Number.isFinite(t) && t > 0 ? t : null;
 }
 
-function cameraKey(p: CatalogPhoto): string {
-  return `${p.exif?.cameraMake ?? ""}|${p.exif?.cameraModel ?? ""}`;
+/** The camera that took the photo, or null when its EXIF names none: photos
+ *  with no camera would otherwise all share one. */
+function cameraKey(p: CatalogPhoto): string | null {
+  const make = p.exif?.cameraMake?.trim() ?? "";
+  const model = p.exif?.cameraModel?.trim() ?? "";
+  return make || model ? `${make}|${model}` : null;
 }
 
 // ── Scan ───────────────────────────────────────────────────────────────────--
@@ -299,10 +332,22 @@ export async function scan(): Promise<void> {
     const sameFolder = (a: Item, b: Item) => !c.sameFolderOnly || a.photo.folder === b.photo.folder;
     const uf = new UnionFind(items.length);
     const minDist: number[] = new Array(items.length).fill(64);
+    // Members joined by a visual match, and those with a match to a version of
+    // their picture rather than a copy: a set is identical only when every
+    // visual match in it is a copy.
+    const matched = new Set<number>();
+    const versioned = new Set<number>();
     let edges = 0;
-    const markDist = (i: number, j: number, d: number) => {
+    const markVisual = (i: number, j: number) => {
+      const d = hamming(items[i].entry.dhash, items[j].entry.dhash);
       if (d < minDist[i]) minDist[i] = d;
       if (d < minDist[j]) minDist[j] = d;
+      matched.add(i);
+      matched.add(j);
+      if (!identical(items[i], items[j])) {
+        versioned.add(i);
+        versioned.add(j);
+      }
     };
 
     // 2a — visual near-duplicates. Work only over the hashable subset so a
@@ -320,7 +365,7 @@ export async function scan(): Promise<void> {
           const j = hashable[b];
           if (!sameFolder(items[i], items[j])) continue;
           if (visualClose(items[i], items[j], threshold, c.colorGuard)) {
-            markDist(i, j, hamming(items[i].entry.dhash, items[j].entry.dhash));
+            markVisual(i, j);
             uf.union(i, j);
             edges++;
           }
@@ -345,10 +390,10 @@ export async function scan(): Promise<void> {
             const i = idxs[a];
             const j = idxs[b];
             if (!sameFolder(items[i], items[j])) continue;
-            // Record the distance even when already unioned, so a transitively
-            // grouped identical pair still labels the group "identical".
+            // Record the match even when already unioned, so a version reached
+            // only transitively still labels the group "similar".
             if (visualClose(items[i], items[j], threshold, c.colorGuard)) {
-              markDist(i, j, hamming(items[i].entry.dhash, items[j].entry.dhash));
+              markVisual(i, j);
               if (uf.find(i) !== uf.find(j)) {
                 uf.union(i, j);
                 edges++;
@@ -367,21 +412,22 @@ export async function scan(): Promise<void> {
       }
     }
 
-    // 2b — RAW+JPEG (and any same-basename) siblings in a folder.
+    // 2b — a RAW and its same-name siblings in a folder. A same-name set with
+    // no RAW in it (a PNG and a JPEG) is no RAW+JPEG pair; it groups only if
+    // the pictures match.
     const rawjpegEdge = new Set<number>(); // member indices touched by a rawjpeg edge
     if (c.pairRawJpeg) {
       const byName = new Map<string, number[]>();
       for (let i = 0; i < items.length; i++) {
-        const key = `${items[i].photo.folder} ${baseName(items[i].photo.filename)}`;
+        const key = `${items[i].photo.folder}\0${baseName(items[i].photo.filename)}`;
         const list = byName.get(key);
         if (list) list.push(i);
         else byName.set(key, [i]);
       }
       for (const idxs of byName.values()) {
         if (idxs.length < 2) continue;
-        // Only a real pairing if the extensions actually differ.
-        const exts = new Set(idxs.map((i) => items[i].photo.mimeType + extLower(items[i].photo.filename)));
-        if (exts.size < 2) continue;
+        const raws = idxs.filter((i) => isRaw(items[i].photo));
+        if (raws.length === 0 || raws.length === idxs.length) continue;
         for (let k = 1; k < idxs.length; k++) {
           uf.union(idxs[0], idxs[k]);
           edges++;
@@ -393,14 +439,18 @@ export async function scan(): Promise<void> {
     // 2c — burst frames: same camera, captures within N seconds of a run's
     // start. Anchored to the first frame of each run (not the previous frame),
     // so a long continuous shooting session can't transitively chain into one
-    // giant group — each burst spans at most the window.
+    // giant group — each burst spans at most the window. Only photos whose
+    // EXIF names the camera and the capture time can be burst frames.
     const burstEdge = new Set<number>();
     if (c.groupBursts) {
       const win = Math.max(0, c.burstSeconds) * 1000;
-      const order = items
-        .map((it, i) => ({ i, cam: cameraKey(it.photo), t: captureMs(it.photo) }))
-        .filter((x) => x.t > 0)
-        .sort((a, b) => (a.cam < b.cam ? -1 : a.cam > b.cam ? 1 : a.t - b.t));
+      const order: { i: number; cam: string; t: number }[] = [];
+      items.forEach((it, i) => {
+        const cam = cameraKey(it.photo);
+        const t = captureMs(it.photo);
+        if (cam !== null && t !== null) order.push({ i, cam, t });
+      });
+      order.sort((a, b) => (a.cam < b.cam ? -1 : a.cam > b.cam ? 1 : a.t - b.t));
       let anchor: { i: number; cam: string; t: number } | null = null;
       for (const cur of order) {
         if (
@@ -441,8 +491,7 @@ export async function scan(): Promise<void> {
 
       const kinds: GroupKind[] = [];
       if (comp.some((i) => rawjpegEdge.has(i))) kinds.push("rawjpeg");
-      if (groupMin === 0) kinds.push("identical");
-      else if (groupMin <= threshold) kinds.push("similar");
+      if (comp.some((i) => matched.has(i))) kinds.push(comp.some((i) => versioned.has(i)) ? "similar" : "identical");
       if (comp.some((i) => burstEdge.has(i))) kinds.push("burst");
       if (kinds.length === 0) kinds.push("similar");
 
@@ -456,7 +505,6 @@ export async function scan(): Promise<void> {
       };
     });
 
-    // Biggest savings first.
     groups.sort((a, b) => b.bytes - a.bytes || b.memberIds.length - a.memberIds.length);
 
     refreshDerived(groups);
@@ -501,14 +549,9 @@ function toLite(p: CatalogPhoto): PhotoLite {
     fileSize: p.fileSize,
     rating: p.rating,
     flag: p.flag,
-    dateCreated: p.dateCreated,
+    captured: captureMs(p),
     dateImported: p.dateImported,
   };
-}
-
-function extLower(name: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
 
 // ── Derived membership (grid filter + sort) ──────────────────────────────────
@@ -519,7 +562,7 @@ function refreshDerived(groups: DupGroup[]): void {
   groups.forEach((g, gi) => {
     g.memberIds.forEach((id, wi) => {
       dupIds.add(id);
-      sortRank.set(id, [gi, wi]);
+      sortRank.set(id, [gi, id === g.keeperId ? -1 : wi]);
       if (id !== g.keeperId) nonKeeperIds.push(id);
     });
   });
@@ -561,6 +604,32 @@ function refreshSort(): void {
   registerSort();
 }
 
+/** The comparator runs sets first, each keeper first, in ascending order, and
+ *  the Library keeps its direction across a change of sort; descending, the
+ *  order would open on the photos with no duplicates. So choosing this sort
+ *  turns it ascending once, and leaving it gives the direction back, unless
+ *  the user picked a direction while in it. */
+export function watchSortDirection(): () => void {
+  let turnedFrom: UIState["sortDirection"] | null = null;
+  return _api!.stores.useUIStore.subscribe((s: UIState, prev: UIState) => {
+    const inside = s.sortField === SORT_ID;
+    const wasInside = prev.sortField === SORT_ID;
+    if (inside && !wasInside) {
+      turnedFrom = null;
+      if (s.sortDirection === "desc") {
+        s.setSort(SORT_ID, "asc");
+        turnedFrom = "desc";
+      }
+    } else if (inside && s.sortDirection !== prev.sortDirection) {
+      turnedFrom = null;
+    } else if (!inside && wasInside) {
+      const back = turnedFrom;
+      turnedFrom = null;
+      if (back && s.sortDirection !== back) s.setSort(s.sortField, back);
+    }
+  });
+}
+
 // ── Actions (panel → catalogue) ────────────────────────────────────────────────
 export function toggleShowOnlyDuplicates(): void {
   const next = !store!.getState().showOnlyDuplicates;
@@ -570,15 +639,11 @@ export function toggleShowOnlyDuplicates(): void {
 
 export function setKeeper(groupKey: string, photoId: string): void {
   const photos = cat().photos;
-  const nameOf = (id: string) => photos.find((p) => p.id === id)?.filename ?? id;
   const sizeOf = (id: string) => photos.find((p) => p.id === id)?.fileSize ?? 0;
   const groups = store!.getState().groups.map((g) => {
     if (g.key !== groupKey || g.keeperId === photoId || !g.memberIds.includes(photoId)) return g;
     const bytes = g.memberIds.filter((id) => id !== photoId).reduce((s, id) => s + sizeOf(id), 0);
-    const memberIds = [...g.memberIds].sort((a, b) =>
-      a === photoId ? -1 : b === photoId ? 1 : nameOf(a).localeCompare(nameOf(b)),
-    );
-    return { ...g, keeperId: photoId, memberIds, bytes };
+    return { ...g, keeperId: photoId, bytes };
   });
   refreshDerived(groups);
   store!.setState({
@@ -595,18 +660,45 @@ export async function flagNonKeepers(groupKey?: string): Promise<void> {
   const flags = photoFlags();
   const ids = idsToActOn(groupKey).filter((id) => flags.get(id) !== "pick");
   if (!ids.length) return;
+  const turned = ids.filter((id) => flags.get(id) === "none");
   await cat().applyFlag(ids, "reject");
+  for (const id of turned) panelRejects.add(id);
   store!.setState({
-    status: `Flagged ${ids.length} duplicate${ids.length === 1 ? "" : "s"} as reject. Use the Library's reject filter to review, then delete when ready.`,
+    status: `Flagged ${ids.length} duplicate${ids.length === 1 ? "" : "s"} as reject.`,
+    canUndoFlags: panelRejects.size > 0,
   });
 }
 
+/** A reject Flag extras set stops being its to put back once the photo's flag
+ *  changes, even if the user rejects it again by hand later. */
+export function watchUserFlags(): () => void {
+  return _api!.stores.useCatalogStore.subscribe((s: CatalogState, prev: CatalogState) => {
+    if (panelRejects.size === 0 || s.photos === prev.photos) return;
+    for (const p of s.photos) if (p.flag !== "reject") panelRejects.delete(p.id);
+    if (panelRejects.size === 0) store?.setState({ canUndoFlags: false });
+  });
+}
+
+/** Puts back the rejects Flag extras set (in one set, or in all), leaving any
+ *  reject the user set and any photo flagged again since. */
 export async function clearFlags(groupKey?: string): Promise<void> {
   const flags = photoFlags();
-  const ids = idsToActOn(groupKey).filter((id) => flags.get(id) === "reject");
-  if (!ids.length) return;
-  await cat().applyFlag(ids, "none");
-  store!.setState({ status: `Cleared reject flags on ${ids.length} photo${ids.length === 1 ? "" : "s"}.` });
+  const scope = groupKey ? groupMembers(groupKey) : null;
+  const ids: string[] = [];
+  for (const id of [...panelRejects]) {
+    if (scope && !scope.has(id)) continue;
+    panelRejects.delete(id);
+    if (flags.get(id) === "reject") ids.push(id);
+  }
+  if (ids.length) await cat().applyFlag(ids, "none");
+  store!.setState({
+    canUndoFlags: panelRejects.size > 0,
+    ...(ids.length ? { status: `Cleared reject flags on ${ids.length} photo${ids.length === 1 ? "" : "s"}.` } : {}),
+  });
+}
+
+function groupMembers(groupKey: string): Set<string> {
+  return new Set(store!.getState().groups.find((g) => g.key === groupKey)?.memberIds ?? []);
 }
 
 export function selectNonKeepers(groupKey?: string): void {
@@ -616,72 +708,6 @@ export function selectNonKeepers(groupKey?: string): void {
   const first = ids[0];
   cat().setActivePhoto(first);
   store!.setState({ status: `Selected ${ids.length} non-keeper${ids.length === 1 ? "" : "s"} in the grid.` });
-}
-
-const COPY_NAMES_SHOWN = 5;
-
-function copiesLabel(n: number): string {
-  return `${n} virtual cop${n === 1 ? "y" : "ies"}`;
-}
-
-export async function removeNonKeepersFromCatalog(groupKey?: string): Promise<void> {
-  const confirm = _api!.ui?.confirmDialog;
-  let ids = idsToActOn(groupKey);
-  if (!ids.length || !confirm) return;
-
-  // Core removes a master's virtual copies with it, and scans never group copies,
-  // so the copies a removal would take are only visible here.
-  const photos = cat().photos;
-  const copyCount = new Map<string, number>();
-  for (const p of photos) if (p.copyOf) copyCount.set(p.copyOf, (copyCount.get(p.copyOf) ?? 0) + 1);
-  const withCopies = ids.filter((id) => copyCount.has(id));
-  if (withCopies.length > 0) {
-    const nameOf = new Map(photos.map((p) => [p.id, p.filename] as const));
-    const lines = withCopies
-      .slice(0, COPY_NAMES_SHOWN)
-      .map((id) => `${nameOf.get(id) ?? id} — ${copiesLabel(copyCount.get(id) ?? 0)}`);
-    if (withCopies.length > COPY_NAMES_SHOWN) lines.push(`and ${withCopies.length - COPY_NAMES_SHOWN} more`);
-    const include = await confirm({
-      title: "Some duplicates have virtual copies",
-      message: `Removing a photo also removes its virtual copies and their edits.\n\n${lines.join("\n")}`,
-      confirmLabel: "Remove with copies",
-      cancelLabel: "Skip these",
-      variant: "danger",
-    });
-    if (!include) {
-      const skip = new Set(withCopies);
-      ids = ids.filter((id) => !skip.has(id));
-      if (!ids.length) {
-        store!.setState({ status: "Nothing removed: every duplicate left has virtual copies." });
-        return;
-      }
-    }
-  }
-
-  const copies = ids.reduce((n, id) => n + (copyCount.get(id) ?? 0), 0);
-  const what = `${ids.length} duplicate${ids.length === 1 ? "" : "s"}${copies ? ` and ${copiesLabel(copies)}` : ""}`;
-  const ok = await confirm({
-    title: "Remove duplicates",
-    message: `Remove ${what} from the catalogue?\n\nThis only removes them from SafeLight — the files stay on disk.`,
-    confirmLabel: "Remove",
-    variant: "danger",
-  });
-  if (!ok) return;
-  await cat().removePhotos(ids);
-  // Drop removed photos from the current groups.
-  const removed = new Set(ids);
-  const remaining = store!.getState().groups
-    .map((g) => ({ ...g, memberIds: g.memberIds.filter((id) => !removed.has(id)) }))
-    .filter((g) => g.memberIds.length >= 2);
-  refreshDerived(remaining);
-  store!.setState({
-    groups: remaining,
-    totalDuplicates: nonKeeperIds.length,
-    reclaimableBytes: remaining.reduce((s, g) => s + g.bytes, 0),
-    status: `Removed ${what} from the catalogue.`,
-  });
-  applyGridFilter();
-  refreshSort();
 }
 
 export function openInDevelop(photoId: string): void {
@@ -723,11 +749,12 @@ function errMsg(e: unknown): string {
 }
 
 export function formatBytes(n: number): string {
-  if (!n) return "0 B";
+  if (!n) return "0\u00a0B";
   const units = ["B", "KB", "MB", "GB", "TB"];
   const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
   const v = n / Math.pow(1024, i);
-  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+  // A no-break space, so a narrow panel never wraps a size from its unit.
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)}\u00a0${units[i]}`;
 }
 
 export { isRaw };

@@ -16,7 +16,8 @@
 //
 // Plus an average colour, used as a guard so two structurally-flat frames
 // (e.g. a black frame and a white frame, whose gradient hashes can collide)
-// aren't merged on hash alone.
+// aren't merged on hash alone, and a coarse colour layout, which tells apart
+// low-detail frames that share a gradient hash and an average colour by chance.
 //
 // Hashes are 64-bit, held as bigint so popcount/XOR stay exact and legible.
 
@@ -114,4 +115,49 @@ export function hamming(a: Hash, b: Hash): number {
 /** Largest per-channel difference between two average colours (0..255). */
 export function colorDistance(a: [number, number, number], b: [number, number, number]): number {
   return Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+}
+
+const LAYOUT_CELLS = 4;
+
+/** Mean R/G/B of each cell of a 4×4 grid over an n×n RGBA buffer, row by row:
+ *  where a frame's colours sit, at a scale a re-export or a slight crop keeps. */
+export function colorLayout(rgba: ArrayLike<number>, n: number): number[] {
+  const out = new Array<number>(LAYOUT_CELLS * LAYOUT_CELLS * 3).fill(0);
+  const count = new Array<number>(LAYOUT_CELLS * LAYOUT_CELLS).fill(0);
+  for (let y = 0; y < n; y++) {
+    const cy = Math.floor((y * LAYOUT_CELLS) / n);
+    for (let x = 0; x < n; x++) {
+      const cell = cy * LAYOUT_CELLS + Math.floor((x * LAYOUT_CELLS) / n);
+      const j = (y * n + x) * 4;
+      out[cell * 3] += rgba[j];
+      out[cell * 3 + 1] += rgba[j + 1];
+      out[cell * 3 + 2] += rgba[j + 2];
+      count[cell]++;
+    }
+  }
+  return out.map((v, i) => v / (count[Math.floor(i / 3)] || 1));
+}
+
+/** Largest per-channel difference between two colour layouts once the mean
+ *  shift of each channel is taken out, so an exposure or white-balance change
+ *  of one picture counts for nothing. 0 when either layout is missing. */
+export function layoutDistance(a: readonly number[], b: readonly number[]): number {
+  if (a.length === 0 || a.length !== b.length) return 0;
+  const cells = a.length / 3;
+  const shift = [0, 0, 0];
+  for (let i = 0; i < a.length; i++) shift[i % 3] += (a[i] - b[i]) / cells;
+  let worst = 0;
+  for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i] - shift[i % 3]));
+  return worst;
+}
+
+/** Largest per-channel difference between two colour layouts as they stand,
+ *  with no shift taken out: a re-save keeps it within a level or two, while an
+ *  exposure, white-balance or colour change of one picture moves it. Infinity
+ *  when either layout is missing. */
+export function layoutDelta(a: readonly number[], b: readonly number[]): number {
+  if (a.length === 0 || a.length !== b.length) return Infinity;
+  let worst = 0;
+  for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]));
+  return worst;
 }

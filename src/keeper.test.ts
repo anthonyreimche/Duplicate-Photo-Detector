@@ -14,7 +14,7 @@ function p(over: Partial<PhotoLite>): PhotoLite {
     fileSize: 1_000_000,
     rating: 0,
     flag: "none",
-    dateCreated: 1000,
+    captured: 1000,
     dateImported: 1000,
     ...over,
   };
@@ -55,10 +55,24 @@ test("rule 'rating' keeps the highest rated", () => {
 });
 
 test("newest / oldest use capture date", () => {
-  const early = p({ dateCreated: 1000 });
-  const late = p({ dateCreated: 9000 });
+  const early = p({ captured: 1000 });
+  const late = p({ captured: 9000 });
   assert.equal(pickKeeper([early, late], "newest", false), late.id);
   assert.equal(pickKeeper([early, late], "oldest", false), early.id);
+});
+
+test("a photo with no capture time is neither the newest nor the oldest, however late its import", () => {
+  const shot = p({ captured: 5000, dateImported: 1000, fileSize: 100 });
+  const imported = p({ captured: null, dateImported: 9_000_000, fileSize: 9_000_000 });
+  assert.equal(pickKeeper([imported, shot], "newest", false), shot.id);
+  assert.equal(pickKeeper([imported, shot], "oldest", false), shot.id);
+});
+
+test("with no capture time on either, newest / oldest fall to the quality cascade", () => {
+  const small = p({ captured: null, fileSize: 100 });
+  const big = p({ captured: null, fileSize: 9_000_000 });
+  assert.equal(pickKeeper([small, big], "newest", false), big.id);
+  assert.equal(pickKeeper([small, big], "oldest", false), big.id);
 });
 
 test("preferRaw keeps the RAW when other signals tie", () => {

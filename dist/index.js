@@ -64,6 +64,38 @@ function hamming(a, b) {
 function colorDistance(a, b) {
   return Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
 }
+var LAYOUT_CELLS = 4;
+function colorLayout(rgba, n) {
+  const out = new Array(LAYOUT_CELLS * LAYOUT_CELLS * 3).fill(0);
+  const count = new Array(LAYOUT_CELLS * LAYOUT_CELLS).fill(0);
+  for (let y = 0; y < n; y++) {
+    const cy = Math.floor(y * LAYOUT_CELLS / n);
+    for (let x = 0; x < n; x++) {
+      const cell = cy * LAYOUT_CELLS + Math.floor(x * LAYOUT_CELLS / n);
+      const j = (y * n + x) * 4;
+      out[cell * 3] += rgba[j];
+      out[cell * 3 + 1] += rgba[j + 1];
+      out[cell * 3 + 2] += rgba[j + 2];
+      count[cell]++;
+    }
+  }
+  return out.map((v, i) => v / (count[Math.floor(i / 3)] || 1));
+}
+function layoutDistance(a, b) {
+  if (a.length === 0 || a.length !== b.length) return 0;
+  const cells = a.length / 3;
+  const shift = [0, 0, 0];
+  for (let i = 0; i < a.length; i++) shift[i % 3] += (a[i] - b[i]) / cells;
+  let worst = 0;
+  for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i] - shift[i % 3]));
+  return worst;
+}
+function layoutDelta(a, b) {
+  if (a.length === 0 || a.length !== b.length) return Infinity;
+  let worst = 0;
+  for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]));
+  return worst;
+}
 
 // src/cluster.ts
 var UnionFind = class {
@@ -189,6 +221,12 @@ function qualityCascade(a, b, preferRaw) {
   if (a.dateImported !== b.dateImported) return a.dateImported - b.dateImported;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
+function byCapture(a, b, newestFirst) {
+  if (a.captured === null || b.captured === null) {
+    return (a.captured === null ? 1 : 0) - (b.captured === null ? 1 : 0);
+  }
+  return newestFirst ? b.captured - a.captured : a.captured - b.captured;
+}
 function ruleScore(a, b, rule) {
   switch (rule) {
     case "rating":
@@ -196,9 +234,9 @@ function ruleScore(a, b, rule) {
     case "largest":
       return b.fileSize - a.fileSize;
     case "newest":
-      return (b.dateCreated || 0) - (a.dateCreated || 0);
+      return byCapture(a, b, true);
     case "oldest":
-      return (a.dateCreated || 0) - (b.dateCreated || 0);
+      return byCapture(a, b, false);
     case "best":
     default:
       return b.rating - a.rating;
@@ -234,12 +272,16 @@ var SENSITIVITY_BITS = {
   loose: 18
 };
 var COLOR_GUARD_MAX = 48;
+var LAYOUT_GUARD_MAX = 64;
+var IDENTICAL_BITS = SENSITIVITY_BITS.exact;
+var IDENTICAL_LAYOUT_MAX = 4;
 var _api = null;
 var store = null;
 var cache = /* @__PURE__ */ new Map();
 var dupIds = /* @__PURE__ */ new Set();
 var nonKeeperIds = [];
 var sortRank = /* @__PURE__ */ new Map();
+var panelRejects = /* @__PURE__ */ new Set();
 var GRID_FILTER_ID = "com.safelight.duplicate-detector.filter";
 var SORT_ID = "com.safelight.duplicate-detector.sort";
 function cfg() {
@@ -273,6 +315,7 @@ function configSig(c) {
 }
 function initScan(api2) {
   _api = api2;
+  panelRejects.clear();
   store = api2.stores.create(() => ({
     busy: false,
     progress: null,
@@ -282,7 +325,8 @@ function initScan(api2) {
     totalDuplicates: 0,
     reclaimableBytes: 0,
     showOnlyDuplicates: false,
-    configSig: ""
+    configSig: "",
+    canUndoFlags: false
   }));
   return store;
 }
@@ -298,23 +342,20 @@ function configChangedSinceScan() {
   return s.scannedAt !== null && s.configSig !== configSig(cfg());
 }
 function sigOf(p) {
-  return `${p.fileSize}:${p.width}x${p.height}:${p.mimeType}:${p.thumbnailUrl ?? ""}`;
+  return `${p.fileSize}:${p.width}x${p.height}:${p.mimeType}:${p.previewRotation ?? p.rotation}:${p.previewEdit ?? ""}`;
 }
 var UNHASHABLE = {
   hashable: false,
   dhash: 0n,
-  color: [0, 0, 0]
+  color: [0, 0, 0],
+  layout: []
 };
 async function blobOf(p) {
-  if (p.thumbnailBlob) return p.thumbnailBlob;
-  if (p.thumbnailUrl) {
-    try {
-      const res = await fetch(p.thumbnailUrl);
-      if (res.ok) return await res.blob();
-    } catch {
-    }
+  try {
+    return await _api.catalog.readPreview(p.id);
+  } catch {
+    return null;
   }
-  return null;
 }
 async function fingerprint(p, sig) {
   if (p.decodeError) return { sig, ...UNHASHABLE };
@@ -336,7 +377,8 @@ async function fingerprint(p, sig) {
       sig,
       hashable: true,
       dhash: dHash(gray, SAMPLE),
-      color: avgColor(data, SAMPLE)
+      color: avgColor(data, SAMPLE),
+      layout: colorLayout(data, SAMPLE)
     };
   } catch {
     return { sig, ...UNHASHABLE };
@@ -358,8 +400,12 @@ async function mapPool(items, n, fn) {
 function visualClose(a, b, threshold, colorGuard) {
   if (!a.entry.hashable || !b.entry.hashable) return false;
   if (hamming(a.entry.dhash, b.entry.dhash) > threshold) return false;
-  if (colorGuard && colorDistance(a.entry.color, b.entry.color) > COLOR_GUARD_MAX) return false;
-  return true;
+  if (!colorGuard) return true;
+  if (colorDistance(a.entry.color, b.entry.color) > COLOR_GUARD_MAX) return false;
+  return layoutDistance(a.entry.layout, b.entry.layout) <= LAYOUT_GUARD_MAX;
+}
+function identical(a, b) {
+  return hamming(a.entry.dhash, b.entry.dhash) <= IDENTICAL_BITS && layoutDelta(a.entry.layout, b.entry.layout) <= IDENTICAL_LAYOUT_MAX;
 }
 function baseName(filename) {
   const slash = Math.max(filename.lastIndexOf("/"), filename.lastIndexOf("\\"));
@@ -369,18 +415,17 @@ function baseName(filename) {
 }
 function captureMs(p) {
   const raw = p.exif?.dateTimeOriginal;
-  if (typeof raw === "string") {
-    const m = raw.match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
-    if (m) {
-      const [, Y, Mo, D, H, Mi, S2] = m;
-      const t = new Date(+Y, +Mo - 1, +D, +H, +Mi, +S2).getTime();
-      if (Number.isFinite(t)) return t;
-    }
-  }
-  return p.dateCreated || 0;
+  if (typeof raw !== "string") return null;
+  const m = raw.match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+  if (!m) return null;
+  const [, Y, Mo, D, H, Mi, S] = m;
+  const t = new Date(+Y, +Mo - 1, +D, +H, +Mi, +S).getTime();
+  return Number.isFinite(t) && t > 0 ? t : null;
 }
 function cameraKey(p) {
-  return `${p.exif?.cameraMake ?? ""}|${p.exif?.cameraModel ?? ""}`;
+  const make = p.exif?.cameraMake?.trim() ?? "";
+  const model = p.exif?.cameraModel?.trim() ?? "";
+  return make || model ? `${make}|${model}` : null;
 }
 async function scan() {
   const s = store;
@@ -410,10 +455,19 @@ async function scan() {
     const sameFolder = (a, b) => !c.sameFolderOnly || a.photo.folder === b.photo.folder;
     const uf = new UnionFind(items.length);
     const minDist = new Array(items.length).fill(64);
+    const matched = /* @__PURE__ */ new Set();
+    const versioned = /* @__PURE__ */ new Set();
     let edges = 0;
-    const markDist = (i, j, d) => {
+    const markVisual = (i, j) => {
+      const d = hamming(items[i].entry.dhash, items[j].entry.dhash);
       if (d < minDist[i]) minDist[i] = d;
       if (d < minDist[j]) minDist[j] = d;
+      matched.add(i);
+      matched.add(j);
+      if (!identical(items[i], items[j])) {
+        versioned.add(i);
+        versioned.add(j);
+      }
     };
     const hashable = [];
     for (let i = 0; i < items.length; i++) if (items[i].entry.hashable) hashable.push(i);
@@ -425,7 +479,7 @@ async function scan() {
           const j = hashable[b];
           if (!sameFolder(items[i], items[j])) continue;
           if (visualClose(items[i], items[j], threshold, c.colorGuard)) {
-            markDist(i, j, hamming(items[i].entry.dhash, items[j].entry.dhash));
+            markVisual(i, j);
             uf.union(i, j);
             edges++;
           }
@@ -447,7 +501,7 @@ async function scan() {
             const j = idxs[b];
             if (!sameFolder(items[i], items[j])) continue;
             if (visualClose(items[i], items[j], threshold, c.colorGuard)) {
-              markDist(i, j, hamming(items[i].entry.dhash, items[j].entry.dhash));
+              markVisual(i, j);
               if (uf.find(i) !== uf.find(j)) {
                 uf.union(i, j);
                 edges++;
@@ -473,8 +527,8 @@ async function scan() {
       }
       for (const idxs of byName.values()) {
         if (idxs.length < 2) continue;
-        const exts = new Set(idxs.map((i) => items[i].photo.mimeType + extLower(items[i].photo.filename)));
-        if (exts.size < 2) continue;
+        const raws = idxs.filter((i) => isRaw(items[i].photo));
+        if (raws.length === 0 || raws.length === idxs.length) continue;
         for (let k = 1; k < idxs.length; k++) {
           uf.union(idxs[0], idxs[k]);
           edges++;
@@ -485,7 +539,13 @@ async function scan() {
     const burstEdge = /* @__PURE__ */ new Set();
     if (c.groupBursts) {
       const win = Math.max(0, c.burstSeconds) * 1e3;
-      const order = items.map((it, i) => ({ i, cam: cameraKey(it.photo), t: captureMs(it.photo) })).filter((x) => x.t > 0).sort((a, b) => a.cam < b.cam ? -1 : a.cam > b.cam ? 1 : a.t - b.t);
+      const order = [];
+      items.forEach((it, i) => {
+        const cam = cameraKey(it.photo);
+        const t = captureMs(it.photo);
+        if (cam !== null && t !== null) order.push({ i, cam, t });
+      });
+      order.sort((a, b) => a.cam < b.cam ? -1 : a.cam > b.cam ? 1 : a.t - b.t);
       let anchor = null;
       for (const cur of order) {
         if (!anchor || anchor.cam !== cur.cam || cur.t - anchor.t > win || !sameFolder(items[anchor.i], items[cur.i])) {
@@ -510,8 +570,7 @@ async function scan() {
       for (const i of comp) if (minDist[i] < groupMin) groupMin = minDist[i];
       const kinds = [];
       if (comp.some((i) => rawjpegEdge.has(i))) kinds.push("rawjpeg");
-      if (groupMin === 0) kinds.push("identical");
-      else if (groupMin <= threshold) kinds.push("similar");
+      if (comp.some((i) => matched.has(i))) kinds.push(comp.some((i) => versioned.has(i)) ? "similar" : "identical");
       if (comp.some((i) => burstEdge.has(i))) kinds.push("burst");
       if (kinds.length === 0) kinds.push("similar");
       return {
@@ -562,13 +621,9 @@ function toLite(p) {
     fileSize: p.fileSize,
     rating: p.rating,
     flag: p.flag,
-    dateCreated: p.dateCreated,
+    captured: captureMs(p),
     dateImported: p.dateImported
   };
-}
-function extLower(name) {
-  const dot = name.lastIndexOf(".");
-  return dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
 function refreshDerived(groups) {
   dupIds = /* @__PURE__ */ new Set();
@@ -577,7 +632,7 @@ function refreshDerived(groups) {
   groups.forEach((g, gi) => {
     g.memberIds.forEach((id, wi) => {
       dupIds.add(id);
-      sortRank.set(id, [gi, wi]);
+      sortRank.set(id, [gi, id === g.keeperId ? -1 : wi]);
       if (id !== g.keeperId) nonKeeperIds.push(id);
     });
   });
@@ -614,6 +669,26 @@ function registerSort() {
 function refreshSort() {
   registerSort();
 }
+function watchSortDirection() {
+  let turnedFrom = null;
+  return _api.stores.useUIStore.subscribe((s, prev) => {
+    const inside = s.sortField === SORT_ID;
+    const wasInside = prev.sortField === SORT_ID;
+    if (inside && !wasInside) {
+      turnedFrom = null;
+      if (s.sortDirection === "desc") {
+        s.setSort(SORT_ID, "asc");
+        turnedFrom = "desc";
+      }
+    } else if (inside && s.sortDirection !== prev.sortDirection) {
+      turnedFrom = null;
+    } else if (!inside && wasInside) {
+      const back = turnedFrom;
+      turnedFrom = null;
+      if (back && s.sortDirection !== back) s.setSort(s.sortField, back);
+    }
+  });
+}
 function toggleShowOnlyDuplicates() {
   const next = !store.getState().showOnlyDuplicates;
   store.setState({ showOnlyDuplicates: next });
@@ -621,15 +696,11 @@ function toggleShowOnlyDuplicates() {
 }
 function setKeeper(groupKey, photoId) {
   const photos = cat().photos;
-  const nameOf = (id) => photos.find((p) => p.id === id)?.filename ?? id;
   const sizeOf = (id) => photos.find((p) => p.id === id)?.fileSize ?? 0;
   const groups = store.getState().groups.map((g) => {
     if (g.key !== groupKey || g.keeperId === photoId || !g.memberIds.includes(photoId)) return g;
     const bytes = g.memberIds.filter((id) => id !== photoId).reduce((s, id) => s + sizeOf(id), 0);
-    const memberIds = [...g.memberIds].sort(
-      (a, b) => a === photoId ? -1 : b === photoId ? 1 : nameOf(a).localeCompare(nameOf(b))
-    );
-    return { ...g, keeperId: photoId, memberIds, bytes };
+    return { ...g, keeperId: photoId, bytes };
   });
   refreshDerived(groups);
   store.setState({
@@ -644,17 +715,38 @@ async function flagNonKeepers(groupKey) {
   const flags = photoFlags();
   const ids = idsToActOn(groupKey).filter((id) => flags.get(id) !== "pick");
   if (!ids.length) return;
+  const turned = ids.filter((id) => flags.get(id) === "none");
   await cat().applyFlag(ids, "reject");
+  for (const id of turned) panelRejects.add(id);
   store.setState({
-    status: `Flagged ${ids.length} duplicate${ids.length === 1 ? "" : "s"} as reject. Use the Library's reject filter to review, then delete when ready.`
+    status: `Flagged ${ids.length} duplicate${ids.length === 1 ? "" : "s"} as reject.`,
+    canUndoFlags: panelRejects.size > 0
+  });
+}
+function watchUserFlags() {
+  return _api.stores.useCatalogStore.subscribe((s, prev) => {
+    if (panelRejects.size === 0 || s.photos === prev.photos) return;
+    for (const p of s.photos) if (p.flag !== "reject") panelRejects.delete(p.id);
+    if (panelRejects.size === 0) store?.setState({ canUndoFlags: false });
   });
 }
 async function clearFlags(groupKey) {
   const flags = photoFlags();
-  const ids = idsToActOn(groupKey).filter((id) => flags.get(id) === "reject");
-  if (!ids.length) return;
-  await cat().applyFlag(ids, "none");
-  store.setState({ status: `Cleared reject flags on ${ids.length} photo${ids.length === 1 ? "" : "s"}.` });
+  const scope = groupKey ? groupMembers(groupKey) : null;
+  const ids = [];
+  for (const id of [...panelRejects]) {
+    if (scope && !scope.has(id)) continue;
+    panelRejects.delete(id);
+    if (flags.get(id) === "reject") ids.push(id);
+  }
+  if (ids.length) await cat().applyFlag(ids, "none");
+  store.setState({
+    canUndoFlags: panelRejects.size > 0,
+    ...ids.length ? { status: `Cleared reject flags on ${ids.length} photo${ids.length === 1 ? "" : "s"}.` } : {}
+  });
+}
+function groupMembers(groupKey) {
+  return new Set(store.getState().groups.find((g) => g.key === groupKey)?.memberIds ?? []);
 }
 function selectNonKeepers(groupKey) {
   const ids = idsToActOn(groupKey);
@@ -692,56 +784,77 @@ function errMsg(e) {
   return e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
 }
 function formatBytes(n) {
-  if (!n) return "0 B";
+  if (!n) return "0\xA0B";
   const units = ["B", "KB", "MB", "GB", "TB"];
   const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
   const v = n / Math.pow(1024, i);
-  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)}\xA0${units[i]}`;
 }
 
 // src/index.tsx
 var ID = "com.safelight.duplicate-detector";
-var api = null;
-var React = null;
+var api;
+var stopSortWatch = null;
+var stopFlagWatch = null;
 function h(type, props, ...children) {
-  return React.createElement(type, props, ...children);
+  return api.react.createElement(type, props, ...children);
 }
 var cat2 = () => api.stores.useCatalogStore;
 var SENSITIVITY = [
   { value: "exact", label: "Exact", hint: "Only near-identical copies and re-imports" },
   { value: "strict", label: "Strict", hint: "Very close matches" },
-  { value: "balanced", label: "Balanced", hint: "Recommended \u2014 catches most near-duplicates" },
-  { value: "loose", label: "Loose", hint: "Aggressive \u2014 may include lookalikes" }
+  { value: "balanced", label: "Balanced", hint: "Recommended: catches most near-duplicates" },
+  { value: "loose", label: "Loose", hint: "Aggressive: may include lookalikes" }
 ];
 var kindMeta = () => {
   const { tokens } = api.ui;
   return {
     identical: { label: "Identical", color: tokens.labelRed },
-    similar: { label: "Similar", color: tokens.accent },
+    similar: { label: "Similar", color: tokens.labelBlue },
     burst: { label: "Burst", color: tokens.labelYellow },
     rawjpeg: { label: "RAW+JPEG", color: tokens.labelGreen }
   };
 };
-var S;
-var makeStyles = ({ tokens }) => ({
-  wrap: { padding: "10px", display: "flex", flexDirection: "column", gap: "10px", fontSize: "11px", color: tokens.textPrimary, userSelect: "none" },
-  rowLabel: { fontSize: "10px", textTransform: "uppercase", letterSpacing: "0.05em", color: tokens.textSecondary, display: "flex", justifyContent: "space-between", alignItems: "center" },
-  status: { color: tokens.textSecondary, minHeight: "13px", lineHeight: 1.4 },
-  actionRow: { display: "flex", flexWrap: "wrap", gap: "5px" },
-  groups: { display: "flex", flexDirection: "column", gap: "8px", overflowY: "auto" },
-  strip: { display: "flex", gap: "6px", flexWrap: "wrap" },
-  tile: { position: "relative", width: "72px", cursor: "pointer", display: "flex", flexDirection: "column", gap: "2px" },
-  thumbBox: { position: "relative", width: "72px", height: "72px", borderRadius: "3px", overflow: "hidden", background: tokens.surface3, display: "flex", alignItems: "center", justifyContent: "center", border: "2px solid transparent" },
-  thumbImg: { width: "100%", height: "100%", objectFit: "cover", display: "block" },
-  tileName: { fontSize: "9px", color: tokens.textMuted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-  keepTag: { position: "absolute", top: "2px", left: "2px", background: tokens.accent, color: tokens.white, fontSize: "8px", fontWeight: 700, padding: "1px 4px", borderRadius: "3px", letterSpacing: "0.04em" },
-  openBtn: { position: "absolute", top: "2px", right: "2px", background: "rgba(0,0,0,0.55)", color: tokens.white, border: "none", borderRadius: "3px", fontSize: "10px", lineHeight: 1, padding: "2px 4px", cursor: "pointer" },
-  rejectDot: { position: "absolute", bottom: "2px", right: "2px", width: "9px", height: "9px", borderRadius: "50%", background: tokens.labelRed, border: "1px solid rgba(0,0,0,0.4)" },
-  empty: { padding: "14px 6px", fontSize: "10px", color: tokens.textMuted, textAlign: "center", lineHeight: 1.5 }
-});
+var TILE = 64;
+function SensitivityControl({ value, onChange }) {
+  const { SegmentedControl, Select } = api.ui;
+  const { useEffect, useRef, useState } = api.react;
+  const box = useRef(null);
+  const [needed, setNeeded] = useState(0);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(() => {
+      setNeeded((n) => {
+        if (n > 0) return el.clientWidth >= n ? 0 : n;
+        const segments = el.firstElementChild;
+        return segments && segments.scrollWidth > segments.clientWidth ? segments.scrollWidth : 0;
+      });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const current = SENSITIVITY.find((o) => o.value === value);
+  return h(
+    "div",
+    { ref: box },
+    needed > 0 ? h(Select, {
+      value,
+      onChange,
+      ariaLabel: "Sensitivity",
+      title: current?.hint,
+      options: SENSITIVITY.map((o) => ({ value: o.value, label: o.label }))
+    }) : h(SegmentedControl, {
+      value,
+      onChange,
+      size: "sm",
+      options: SENSITIVITY.map((o) => ({ value: o.value, label: o.label, title: o.hint }))
+    })
+  );
+}
 function DupPanel() {
-  const { Button, SegmentedControl, ProgressBar, tokens } = api.ui;
-  const { useState, useEffect } = React;
+  const { Button, ProgressBar, Section, Stack, Row, tokens } = api.ui;
+  const { useState, useEffect } = api.react;
   const sstore = scanStore();
   const busy = sstore((s) => s.busy);
   const progress = sstore((s) => s.progress);
@@ -749,7 +862,7 @@ function DupPanel() {
   const status = sstore((s) => s.status);
   const scannedAt = sstore((s) => s.scannedAt);
   const showOnly = sstore((s) => s.showOnlyDuplicates);
-  const reclaimable = sstore((s) => s.reclaimableBytes);
+  const canUndoFlags = sstore((s) => s.canUndoFlags);
   const photos = cat2()((s) => s.photos);
   const [, setTick] = useState(0);
   useEffect(() => api.settings.onChange(() => setTick((t) => t + 1)), []);
@@ -764,158 +877,175 @@ function DupPanel() {
   const setSensitivity = (v) => api.settings.set("sensitivity", v);
   return h(
     "div",
-    { style: S.wrap },
-    // Scan button + progress
+    { className: "text-[11px]" },
     h(
-      Button,
-      {
-        variant: "primary",
-        full: true,
-        disabled: busy,
-        onClick: () => scan(),
-        title: "Fingerprint every photo in the catalogue and group duplicates"
-      },
-      busy && progress ? `Scanning ${progress.done}/${progress.total}\u2026` : scannedAt ? "Re-scan Library" : "Scan Library"
-    ),
-    busy && progress ? h(ProgressBar, { value: progress.total ? progress.done / progress.total : 0 }) : null,
-    // Sensitivity
-    h(
-      "div",
-      { style: { display: "flex", flexDirection: "column", gap: "4px" } },
-      h(
-        "div",
-        { style: S.rowLabel },
-        h("span", null, "Sensitivity"),
-        h(Button, { variant: "ghost", size: "sm", onClick: () => api.preferences.open(ID), title: "All detection options" }, "Settings")
-      ),
-      h(SegmentedControl, {
-        value: sensitivity,
-        onChange: (v) => setSensitivity(v),
-        size: "sm",
-        options: SENSITIVITY.map((opt) => ({ value: opt.value, label: opt.label, title: opt.hint }))
-      }),
-      dirty ? h("div", { style: { fontSize: "9px", color: tokens.textMuted } }, "Settings changed \u2014 re-scan to apply.") : null
-    ),
-    // Status / summary
-    status ? h("div", { style: S.status }, status) : null,
-    // Bulk actions (also shown when the "Only duplicates" filter is on with no
-    // groups, so its off switch is always reachable).
-    liveGroups.length > 0 || showOnly ? h(
-      "div",
-      { style: S.actionRow },
+      Stack,
+      { gap: 10, style: { padding: 12, color: tokens.textPrimary } },
       h(
         Button,
         {
-          size: "sm",
-          active: showOnly,
-          onClick: () => toggleShowOnlyDuplicates(),
-          title: "Hide everything except duplicates in the Library grid"
+          variant: "primary",
+          full: true,
+          disabled: busy,
+          onClick: () => scan(),
+          title: "Fingerprint every photo in the catalogue and group duplicates. Runs on this machine over the catalogue's previews."
         },
-        showOnly ? "\u2713 Only duplicates" : "Only duplicates"
+        busy && progress ? `Scanning ${progress.done}/${progress.total}\u2026` : scannedAt ? "Re-scan Library" : "Scan Library"
       ),
-      h(Button, { size: "sm", onClick: () => selectNonKeepers(), title: "Select every non-keeper in the grid" }, "Select extras"),
-      h(Button, { size: "sm", onClick: () => flagNonKeepers(), title: "Flag every non-keeper as reject (reversible)" }, "Flag extras \u2691"),
-      h(Button, { size: "sm", onClick: () => clearFlags(), title: "Clear reject flags set by the buttons above" }, "Undo flags")
-    ) : null,
-    // Groups
-    liveGroups.length > 0 ? h(
-      "div",
-      { style: S.groups },
-      ...liveGroups.map((g) => h(GroupCard, { key: g.key, group: g, byId }))
-    ) : scannedAt !== null && !busy ? h("div", { style: S.empty }, "No duplicates at this sensitivity. Try a looser setting, or enable bursts / RAW+JPEG in Settings.") : h(
-      "div",
-      { style: S.empty },
-      "Scan your Library to find duplicate and near-duplicate photos.",
-      h("br"),
-      h("br"),
-      "Detection runs entirely on your machine over the previews already in your catalogue."
+      busy && progress ? h(ProgressBar, { value: progress.total ? progress.done / progress.total : 0 }) : null,
+      h(
+        Section,
+        {
+          title: "Sensitivity",
+          right: h(
+            Button,
+            {
+              variant: "ghost",
+              size: "sm",
+              onClick: () => api.preferences.open(ID),
+              title: "All detection options: looser sensitivity, burst and RAW+JPEG grouping"
+            },
+            "Settings"
+          )
+        },
+        h(SensitivityControl, { value: sensitivity, onChange: setSensitivity }),
+        dirty ? h("div", { style: { color: tokens.textMuted } }, "Settings changed \u2014 re-scan to apply.") : null
+      ),
+      status ? h("div", { style: { color: tokens.textSecondary, minHeight: 13, lineHeight: 1.4 } }, status) : null,
+      // Bulk actions (also shown when the "Only duplicates" filter is on with no
+      // groups, so its off switch is always reachable).
+      liveGroups.length > 0 || showOnly ? h(
+        Row,
+        { gap: 5, wrap: true },
+        h(
+          Button,
+          {
+            size: "sm",
+            active: showOnly,
+            onClick: () => toggleShowOnlyDuplicates(),
+            title: "Hide everything except duplicates in the Library grid"
+          },
+          showOnly ? "\u2713 Only duplicates" : "Only duplicates"
+        ),
+        h(Button, { size: "sm", onClick: () => selectNonKeepers(), title: "Select every non-keeper in the grid" }, "Select extras"),
+        h(
+          Button,
+          {
+            size: "sm",
+            onClick: () => flagNonKeepers(),
+            title: "Flag every non-keeper as reject (reversible). Review them with the Library's reject filter."
+          },
+          "Flag extras \u2691"
+        ),
+        h(
+          Button,
+          {
+            size: "sm",
+            disabled: !canUndoFlags,
+            onClick: () => clearFlags(),
+            title: "Put back the reject flags the Flag extras buttons set. A reject you set yourself stays."
+          },
+          "Undo flags"
+        )
+      ) : null,
+      liveGroups.length > 0 ? h(
+        Stack,
+        { gap: 8, style: { overflowY: "auto" } },
+        ...liveGroups.map((g) => h(GroupCard, { key: g.key, group: g, byId }))
+      ) : null
     )
   );
 }
 function GroupCard({ group, byId }) {
-  const { Card, Badge, Button, tokens } = api.ui;
+  const { Card, Badge, Button, Stack, Row, tokens } = api.ui;
   const kinds = kindMeta();
-  const reclaim = formatBytes(group.bytes);
+  const count = `${group.memberIds.length}\xA0photos\xA0\xB7 ${formatBytes(group.bytes)} extra`;
   return h(
     Card,
     null,
     h(
-      "div",
-      { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+      Stack,
+      { gap: 6 },
+      // Flag extras rides on the badge row so the count line below gets the
+      // card's full width: beside the button it wrapped to three lines.
       h(
-        "div",
-        { style: { display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" } },
-        ...group.kinds.map(
-          (k) => h(Badge, { key: k, color: kinds[k].color }, kinds[k].label)
-        ),
-        h("span", { style: { flex: 1, color: tokens.textSecondary } }, `${group.memberIds.length} photos`),
-        h("span", { style: { color: tokens.textMuted, fontSize: "10px" } }, `${reclaim} extra`),
+        Row,
+        { gap: 5, align: "flex-start", justify: "space-between" },
+        h(Row, { gap: 5, wrap: true }, ...group.kinds.map((k) => h(Badge, { key: k, color: kinds[k].color }, kinds[k].label))),
         h(
           Button,
-          { variant: "ghost", size: "sm", title: "Flag the non-keepers in this set as reject", onClick: () => flagNonKeepers(group.key) },
+          {
+            variant: "ghost",
+            size: "sm",
+            style: { flexShrink: 0 },
+            title: "Flag the non-keepers in this set as reject (reversible)",
+            onClick: () => flagNonKeepers(group.key)
+          },
           "Flag extras"
         )
       ),
+      h("div", { style: { color: tokens.textSecondary } }, count),
+      // Its own listbox: core's cell takes focus when it turns active only from
+      // an option in the same listbox, so a keeper change in another set, or
+      // the grid's active photo moving, leaves focus where it was.
       h(
         "div",
-        { style: S.strip },
-        ...group.memberIds.map((id) => {
-          const p = byId.get(id);
-          if (!p) return null;
-          return h(Tile, { key: id, photo: p, isKeeper: id === group.keeperId, groupKey: group.key });
-        })
+        { role: "listbox", "aria-label": "Photos in this set" },
+        h(
+          Row,
+          { gap: 5, wrap: true, align: "flex-start" },
+          ...group.memberIds.map((id) => {
+            const p = byId.get(id);
+            if (!p) return null;
+            return h(Tile, { key: id, photo: p, isKeeper: id === group.keeperId, groupKey: group.key });
+          })
+        )
       )
     )
   );
 }
 function Tile({ photo, isKeeper, groupKey }) {
-  const rejected = photo.flag === "reject";
-  const boxStyle = {
-    ...S.thumbBox,
-    borderColor: isKeeper ? api.ui.tokens.accent : "transparent",
-    opacity: rejected && !isKeeper ? 0.5 : 1
+  const { Badge, Button, Stack, Row } = api.ui;
+  const { Thumbnail } = api.components;
+  const name = `${photo.folder ? photo.folder + "/" : ""}${photo.filename}`;
+  const makeKeeper = () => {
+    if (!isKeeper) setKeeper(groupKey, photo.id);
   };
-  const folder = photo.folder ? photo.folder + "/" : "";
   return h(
     "div",
-    {
-      style: S.tile,
-      title: isKeeper ? `Keeper \xB7 ${folder}${photo.filename}` : `${folder}${photo.filename}
-Click to make this the keeper \xB7 \u2197 to open`,
-      // Click = make keeper. Opening in Develop is the explicit ↗ button only,
-      // so a click never doubles as an accidental keeper reassignment.
-      onClick: () => {
-        if (!isKeeper) setKeeper(groupKey, photo.id);
-      }
-    },
+    { title: isKeeper ? `Keeper \xB7 ${name}` : `${name}
+Click to make this the keeper` },
     h(
-      "div",
-      { style: boxStyle },
-      photo.thumbnailUrl ? h("img", { src: photo.thumbnailUrl, style: S.thumbImg, draggable: false, alt: photo.filename }) : h("span", { style: { fontSize: "16px", color: api.ui.tokens.textMuted } }, photo.decodeError ? "\u26A0" : "\u25A2"),
-      isKeeper ? h("span", { style: S.keepTag }, "KEEP") : null,
+      Stack,
+      { gap: 2, style: { width: TILE } },
+      // The cell's open action (double-click, Enter) makes it the keeper too;
+      // opening in Develop is the separate ↗ control, since each click of a
+      // double-click on a non-keeper already makes it the keeper. No
+      // onRatingChange: at this size the cell's star row covers its centre,
+      // and live stars would take the keeper click.
+      h(Thumbnail, {
+        photo,
+        size: TILE,
+        selected: false,
+        active: isKeeper,
+        onClick: makeKeeper,
+        onDoubleClick: makeKeeper
+      }),
       h(
-        "button",
-        {
-          style: S.openBtn,
-          title: "Open in Develop",
-          onClick: (e) => {
-            e.stopPropagation();
-            openInDevelop(photo.id);
-          }
-        },
-        "\u2197"
-      ),
-      rejected ? h("span", { style: S.rejectDot }) : null
-    ),
-    h("span", { style: S.tileName }, photo.filename)
+        Row,
+        { gap: 4, justify: "space-between" },
+        isKeeper ? h(Badge, null, "Keep") : h("span"),
+        h(Button, { variant: "ghost", size: "sm", title: "Open in Develop", onClick: () => openInDevelop(photo.id) }, "\u2197")
+      )
+    )
   );
 }
 function activate(_api2) {
   api = _api2;
-  React = api.react;
-  S = makeStyles(api.ui);
   initScan(api);
   registerSort();
+  stopSortWatch = watchSortDirection();
+  stopFlagWatch = watchUserFlags();
   api.registerPanel({
     id: `${ID}.panel`,
     title: "Duplicates",
@@ -956,14 +1086,14 @@ function activate(_api2) {
         label: "Group RAW+JPEG pairs",
         type: "boolean",
         default: true,
-        hint: "Treat a RAW and its same-name JPEG (shoot RAW+JPEG) as one set."
+        hint: "Treat a RAW and its same-name JPEG (shoot RAW+JPEG) as one set. Same-name files with no RAW among them group only if the pictures match."
       },
       {
         key: "groupBursts",
         label: "Group burst frames",
         type: "boolean",
         default: false,
-        hint: "Also group shots taken in rapid succession on the same camera, even if the content differs."
+        hint: "Also group shots taken in rapid succession on the same camera, even if the content differs. Only photos whose EXIF records the camera and the capture time can be burst frames."
       },
       {
         key: "burstSeconds",
@@ -987,14 +1117,14 @@ function activate(_api2) {
         label: "Colour guard",
         type: "boolean",
         default: true,
-        hint: "Require similar average colour before merging on shape alone (reduces false matches between flat frames)."
+        hint: "Require similar colours, overall and across the frame, before merging on shape alone (reduces false matches between flat or low-detail frames)."
       },
       {
         key: "keeperRule",
         label: "Keep the\u2026",
         type: "select",
         default: "best",
-        hint: "Which photo in each set is marked the keeper.",
+        hint: "Which photo in each set is marked the keeper. Newest and Oldest go by the capture time in each photo's EXIF; a photo without one is never the newest or the oldest.",
         options: [
           { value: "best", label: "Best \u2014 highest rated, then highest resolution/size" },
           { value: "rating", label: "Highest rated" },
@@ -1015,6 +1145,10 @@ function activate(_api2) {
 }
 function deactivate() {
   clearCache();
+  stopSortWatch?.();
+  stopSortWatch = null;
+  stopFlagWatch?.();
+  stopFlagWatch = null;
 }
 export {
   activate,

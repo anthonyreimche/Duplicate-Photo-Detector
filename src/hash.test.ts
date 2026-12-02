@@ -10,6 +10,9 @@ import {
   popcount,
   hamming,
   colorDistance,
+  colorLayout,
+  layoutDistance,
+  layoutDelta,
 } from "./hash.ts";
 
 const FULL64 = (1n << 64n) - 1n;
@@ -96,4 +99,31 @@ test("avgColor and colorDistance", () => {
   assert.deepEqual(avgColor(red, 8).map(Math.round), [255, 0, 0]);
   assert.equal(colorDistance([255, 0, 0], [0, 0, 0]), 255);
   assert.equal(colorDistance([10, 20, 30], [12, 20, 33]), 3);
+});
+
+test("colorLayout is the mean colour of each cell of a 4×4 grid", () => {
+  const leftRed = buf(32, (x) => (x < 16 ? [255, 0, 0] : [0, 0, 255]));
+  const layout = colorLayout(leftRed, 32);
+  assert.equal(layout.length, 4 * 4 * 3);
+  assert.deepEqual(layout.slice(0, 3), [255, 0, 0]);
+  assert.deepEqual(layout.slice(9, 12), [0, 0, 255]);
+});
+
+test("layoutDistance ignores an overall colour shift but not colours that moved", () => {
+  const split = buf(32, (x) => (x < 16 ? [200, 60, 60] : [60, 60, 200]));
+  const brighter = buf(32, (x) => (x < 16 ? [230, 90, 90] : [90, 90, 230]));
+  const swapped = buf(32, (x) => (x < 16 ? [60, 60, 200] : [200, 60, 60]));
+  assert.equal(layoutDistance(colorLayout(split, 32), colorLayout(brighter, 32)), 0);
+  assert.equal(layoutDistance(colorLayout(split, 32), colorLayout(swapped, 32)), 140);
+});
+
+test("layoutDelta counts a whole-frame shift that layoutDistance takes out", () => {
+  const base = buf(32, (x, y) => [x * 4, y * 4, 128]);
+  const warmer = buf(32, (x, y) => [x * 4 + 12, y * 4, 128]);
+  const a = colorLayout(base, 32);
+  const b = colorLayout(warmer, 32);
+  assert.equal(layoutDistance(a, b), 0);
+  assert.equal(layoutDelta(a, b), 12);
+  assert.equal(layoutDelta(a, a), 0);
+  assert.equal(layoutDelta([], a), Infinity);
 });

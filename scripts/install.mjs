@@ -1,4 +1,4 @@
-// Build the extension, then copy it into SafeLight's plugins directory so the
+// Build the extension, then copy it into Safelight's plugins directory so the
 // app loads it like any installed external extension.
 //
 // Target resolution:
@@ -55,4 +55,4 @@ for (const pluginsDir of resolvePluginsDirs()) {
   fs.cpSync(path.join(EXT_DIR, "dist"), path.join(target, "dist"), { recursive: true });
   console.log(`[duplicate-detector] installed to ${target}`);
 }
-console.log("[duplicate-detector] restart SafeLight (or re-enable the extension) to load it.");
+console.log("[duplicate-detector] restart Safelight (or re-enable the extension) to load it.");
