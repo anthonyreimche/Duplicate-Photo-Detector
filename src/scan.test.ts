@@ -18,6 +18,7 @@ import {
 import * as scanModule from "./scan.ts";
 import { avgColor, colorDistance, colorLayout, dHash, hamming, layoutDelta, toGray } from "./hash.ts";
 import type { AppStore, CatalogPhoto, CatalogState, FlagStatus, SafelightAPI, SortDirection } from "./safelight";
+import { fakeI18n } from "../test/support/i18n.mjs";
 
 const SAMPLE = 32;
 
@@ -230,6 +231,7 @@ function setup(
       set() {},
       onChange: () => () => {},
     },
+    i18n: fakeI18n().i18n,
     stores: { create: createStore, useCatalogStore, useUIStore: ui },
     catalog: { readPreview },
     registerGridFilter() {},

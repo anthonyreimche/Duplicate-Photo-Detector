@@ -485,7 +485,7 @@ async function scan() {
           }
         }
         if ((a & 255) === 0 && a > 0) {
-          s.setState({ status: `Comparing ${a}/${hashableCount}\u2026` });
+          s.setState({ status: say("Comparing {done}/{total}\u2026", { done: a, total: hashableCount }) });
           await new Promise((r) => setTimeout(r, 0));
         }
       }
@@ -598,7 +598,7 @@ async function scan() {
     applyGridFilter();
     refreshSort();
   } catch (e) {
-    s.setState({ status: "Scan failed: " + errMsg(e) });
+    s.setState({ status: say("Scan failed: {error}", { error: errMsg(e) }) });
   } finally {
     s.setState({ busy: false, progress: null });
   }
@@ -606,10 +606,13 @@ async function scan() {
 function summaryLine(groups, dups, bytes, hashable, total) {
   if (groups === 0) {
     const skipped = total - hashable;
-    const tail = skipped > 0 ? ` (${skipped} had no readable preview)` : "";
-    return "No duplicates found." + tail;
+    return skipped > 0 ? say("No duplicates found. ({count} had no readable preview)", { count: skipped }) : say("No duplicates found.");
   }
-  return `${groups} group${groups === 1 ? "" : "s"} \xB7 ${dups} duplicate${dups === 1 ? "" : "s"} \xB7 ${formatBytes(bytes)} reclaimable`;
+  return [
+    say("{count} groups", { count: groups }),
+    say("{count} duplicates", { count: dups }),
+    say("{size} reclaimable", { size: formatBytes(bytes) })
+  ].join(" \xB7 ");
 }
 function toLite(p) {
   return {
@@ -719,7 +722,7 @@ async function flagNonKeepers(groupKey) {
   await cat().applyFlag(ids, "reject");
   for (const id of turned) panelRejects.add(id);
   store.setState({
-    status: `Flagged ${ids.length} duplicate${ids.length === 1 ? "" : "s"} as reject.`,
+    status: say("Flagged {count} duplicates as reject.", { count: ids.length }),
     canUndoFlags: panelRejects.size > 0
   });
 }
@@ -742,7 +745,7 @@ async function clearFlags(groupKey) {
   if (ids.length) await cat().applyFlag(ids, "none");
   store.setState({
     canUndoFlags: panelRejects.size > 0,
-    ...ids.length ? { status: `Cleared reject flags on ${ids.length} photo${ids.length === 1 ? "" : "s"}.` } : {}
+    ...ids.length ? { status: say("Cleared reject flags on {count} photos.", { count: ids.length }) } : {}
   });
 }
 function groupMembers(groupKey) {
@@ -754,7 +757,7 @@ function selectNonKeepers(groupKey) {
   cat().selectAll(ids);
   const first = ids[0];
   cat().setActivePhoto(first);
-  store.setState({ status: `Selected ${ids.length} non-keeper${ids.length === 1 ? "" : "s"} in the grid.` });
+  store.setState({ status: say("Selected {count} non-keepers in the grid.", { count: ids.length }) });
 }
 function openInDevelop(photoId) {
   cat().select(photoId);
@@ -779,6 +782,9 @@ function photoFlags() {
 }
 function clearCache() {
   cache.clear();
+}
+function say(key, values) {
+  return _api.i18n.t(key, values);
 }
 function errMsg(e) {
   return e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
@@ -818,6 +824,7 @@ var kindMeta = () => {
 var TILE = 64;
 function SensitivityControl({ value, onChange }) {
   const { SegmentedControl, Select } = api.ui;
+  const t = api.i18n.useT();
   const { useEffect, useRef, useState } = api.react;
   const box = useRef(null);
   const [needed, setNeeded] = useState(0);
@@ -841,20 +848,21 @@ function SensitivityControl({ value, onChange }) {
     needed > 0 ? h(Select, {
       value,
       onChange,
-      ariaLabel: "Sensitivity",
-      title: current?.hint,
-      options: SENSITIVITY.map((o) => ({ value: o.value, label: o.label }))
+      ariaLabel: t("Sensitivity"),
+      title: current && t(current.hint),
+      options: SENSITIVITY.map((o) => ({ value: o.value, label: t(o.label) }))
     }) : h(SegmentedControl, {
       value,
       onChange,
       size: "sm",
-      options: SENSITIVITY.map((o) => ({ value: o.value, label: o.label, title: o.hint }))
+      options: SENSITIVITY.map((o) => ({ value: o.value, label: t(o.label), title: t(o.hint) }))
     })
   );
 }
 function DupPanel() {
   const { Button, ProgressBar, Section, Stack, Row, tokens } = api.ui;
   const { useState, useEffect } = api.react;
+  const t = api.i18n.useT();
   const sstore = scanStore();
   const busy = sstore((s) => s.busy);
   const progress = sstore((s) => s.progress);
@@ -865,7 +873,7 @@ function DupPanel() {
   const canUndoFlags = sstore((s) => s.canUndoFlags);
   const photos = cat2()((s) => s.photos);
   const [, setTick] = useState(0);
-  useEffect(() => api.settings.onChange(() => setTick((t) => t + 1)), []);
+  useEffect(() => api.settings.onChange(() => setTick((t2) => t2 + 1)), []);
   const sensitivity = api.settings.get("sensitivity", "balanced");
   const byId = new Map(photos.map((p) => [p.id, p]));
   const liveGroups = groups.map((g) => {
@@ -888,28 +896,28 @@ function DupPanel() {
           full: true,
           disabled: busy,
           onClick: () => scan(),
-          title: "Fingerprint every photo in the catalogue and group duplicates. Runs on this machine over the catalogue's previews."
+          title: t("Fingerprint every photo in the catalogue and group duplicates. Runs on this machine over the catalogue's previews.")
         },
-        busy && progress ? `Scanning ${progress.done}/${progress.total}\u2026` : scannedAt ? "Re-scan Library" : "Scan Library"
+        busy && progress ? t("Scanning {done}/{total}\u2026", { done: progress.done, total: progress.total }) : scannedAt ? t("Re-scan Library") : t("Scan Library")
       ),
       busy && progress ? h(ProgressBar, { value: progress.total ? progress.done / progress.total : 0 }) : null,
       h(
         Section,
         {
-          title: "Sensitivity",
+          title: t("Sensitivity"),
           right: h(
             Button,
             {
               variant: "ghost",
               size: "sm",
               onClick: () => api.preferences.open(ID),
-              title: "All detection options: looser sensitivity, burst and RAW+JPEG grouping"
+              title: t("All detection options: looser sensitivity, burst and RAW+JPEG grouping")
             },
-            "Settings"
+            t("Settings")
           )
         },
         h(SensitivityControl, { value: sensitivity, onChange: setSensitivity }),
-        dirty ? h("div", { style: { color: tokens.textMuted } }, "Settings changed \u2014 re-scan to apply.") : null
+        dirty ? h("div", { style: { color: tokens.textMuted } }, t("Settings changed \u2014 re-scan to apply.")) : null
       ),
       status ? h("div", { style: { color: tokens.textSecondary, minHeight: 13, lineHeight: 1.4 } }, status) : null,
       // Bulk actions (also shown when the "Only duplicates" filter is on with no
@@ -923,19 +931,19 @@ function DupPanel() {
             size: "sm",
             active: showOnly,
             onClick: () => toggleShowOnlyDuplicates(),
-            title: "Hide everything except duplicates in the Library grid"
+            title: t("Hide everything except duplicates in the Library grid")
           },
-          showOnly ? "\u2713 Only duplicates" : "Only duplicates"
+          showOnly ? `\u2713 ${t("Only duplicates")}` : t("Only duplicates")
         ),
-        h(Button, { size: "sm", onClick: () => selectNonKeepers(), title: "Select every non-keeper in the grid" }, "Select extras"),
+        h(Button, { size: "sm", onClick: () => selectNonKeepers(), title: t("Select every non-keeper in the grid") }, t("Select extras")),
         h(
           Button,
           {
             size: "sm",
             onClick: () => flagNonKeepers(),
-            title: "Flag every non-keeper as reject (reversible). Review them with the Library's reject filter."
+            title: t("Flag every non-keeper as reject (reversible). Review them with the Library's reject filter.")
           },
-          "Flag extras \u2691"
+          `${t("Flag extras")} \u2691`
         ),
         h(
           Button,
@@ -943,9 +951,9 @@ function DupPanel() {
             size: "sm",
             disabled: !canUndoFlags,
             onClick: () => clearFlags(),
-            title: "Put back the reject flags the Flag extras buttons set. A reject you set yourself stays."
+            title: t("Put back the reject flags the Flag extras buttons set. A reject you set yourself stays.")
           },
-          "Undo flags"
+          t("Undo flags")
         )
       ) : null,
       liveGroups.length > 0 ? h(
@@ -958,8 +966,10 @@ function DupPanel() {
 }
 function GroupCard({ group, byId }) {
   const { Card, Badge, Button, Stack, Row, tokens } = api.ui;
+  const t = api.i18n.useT();
   const kinds = kindMeta();
-  const count = `${group.memberIds.length}\xA0photos\xA0\xB7 ${formatBytes(group.bytes)} extra`;
+  const photos = t("{count} photos", { count: group.memberIds.length }).replace(/ /g, "\xA0");
+  const count = `${photos}\xA0\xB7 ${t("{size} extra", { size: formatBytes(group.bytes) })}`;
   return h(
     Card,
     null,
@@ -971,17 +981,17 @@ function GroupCard({ group, byId }) {
       h(
         Row,
         { gap: 5, align: "flex-start", justify: "space-between" },
-        h(Row, { gap: 5, wrap: true }, ...group.kinds.map((k) => h(Badge, { key: k, color: kinds[k].color }, kinds[k].label))),
+        h(Row, { gap: 5, wrap: true }, ...group.kinds.map((k) => h(Badge, { key: k, color: kinds[k].color }, t(kinds[k].label)))),
         h(
           Button,
           {
             variant: "ghost",
             size: "sm",
             style: { flexShrink: 0 },
-            title: "Flag the non-keepers in this set as reject (reversible)",
+            title: t("Flag the non-keepers in this set as reject (reversible)"),
             onClick: () => flagNonKeepers(group.key)
           },
-          "Flag extras"
+          t("Flag extras")
         )
       ),
       h("div", { style: { color: tokens.textSecondary } }, count),
@@ -990,7 +1000,7 @@ function GroupCard({ group, byId }) {
       // the grid's active photo moving, leaves focus where it was.
       h(
         "div",
-        { role: "listbox", "aria-label": "Photos in this set" },
+        { role: "listbox", "aria-label": t("Photos in this set") },
         h(
           Row,
           { gap: 5, wrap: true, align: "flex-start" },
@@ -1007,14 +1017,14 @@ function GroupCard({ group, byId }) {
 function Tile({ photo, isKeeper, groupKey }) {
   const { Badge, Button, Stack, Row } = api.ui;
   const { Thumbnail } = api.components;
+  const t = api.i18n.useT();
   const name = `${photo.folder ? photo.folder + "/" : ""}${photo.filename}`;
   const makeKeeper = () => {
     if (!isKeeper) setKeeper(groupKey, photo.id);
   };
   return h(
     "div",
-    { title: isKeeper ? `Keeper \xB7 ${name}` : `${name}
-Click to make this the keeper` },
+    { title: isKeeper ? t("Keeper \xB7 {name}", { name }) : t("{name}\nClick to make this the keeper", { name }) },
     h(
       Stack,
       { gap: 2, style: { width: TILE } },
@@ -1034,8 +1044,8 @@ Click to make this the keeper` },
       h(
         Row,
         { gap: 4, justify: "space-between" },
-        isKeeper ? h(Badge, null, "Keep") : h("span"),
-        h(Button, { variant: "ghost", size: "sm", title: "Open in Develop", onClick: () => openInDevelop(photo.id) }, "\u2197")
+        isKeeper ? h(Badge, null, t("Keep")) : h("span"),
+        h(Button, { variant: "ghost", size: "sm", title: t("Open in Develop"), onClick: () => openInDevelop(photo.id) }, "\u2197")
       )
     )
   );

@@ -1,0 +1,26 @@
+{
+  "{count} groups": {
+    "one": "{count} group",
+    "other": "{count} groups"
+  },
+  "{count} duplicates": {
+    "one": "{count} duplicate",
+    "other": "{count} duplicates"
+  },
+  "Flagged {count} duplicates as reject.": {
+    "one": "Flagged {count} duplicate as reject.",
+    "other": "Flagged {count} duplicates as reject."
+  },
+  "Cleared reject flags on {count} photos.": {
+    "one": "Cleared reject flags on {count} photo.",
+    "other": "Cleared reject flags on {count} photos."
+  },
+  "Selected {count} non-keepers in the grid.": {
+    "one": "Selected {count} non-keeper in the grid.",
+    "other": "Selected {count} non-keepers in the grid."
+  },
+  "{count} photos": {
+    "one": "{count} photo",
+    "other": "{count} photos"
+  }
+}

@@ -73,6 +73,7 @@ const TILE = 64;
 // ── Sensitivity: segments while they fit, a Select in a rail too narrow ──────
 function SensitivityControl({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const { SegmentedControl, Select } = api.ui;
+  const t = api.i18n.useT();
   const { useEffect, useRef, useState } = api.react;
   const box = useRef<HTMLDivElement>(null);
   // The width the segments need, once they were seen not to fit; 0 while they fit.
@@ -98,15 +99,15 @@ function SensitivityControl({ value, onChange }: { value: string; onChange: (v: 
       ? h(Select, {
           value,
           onChange,
-          ariaLabel: "Sensitivity",
-          title: current?.hint,
-          options: SENSITIVITY.map((o) => ({ value: o.value, label: o.label })),
+          ariaLabel: t("Sensitivity"),
+          title: current && t(current.hint),
+          options: SENSITIVITY.map((o) => ({ value: o.value, label: t(o.label) })),
         })
       : h(SegmentedControl, {
           value,
           onChange,
           size: "sm",
-          options: SENSITIVITY.map((o) => ({ value: o.value, label: o.label, title: o.hint })),
+          options: SENSITIVITY.map((o) => ({ value: o.value, label: t(o.label), title: t(o.hint) })),
         }),
   );
 }
@@ -115,6 +116,7 @@ function SensitivityControl({ value, onChange }: { value: string; onChange: (v: 
 function DupPanel() {
   const { Button, ProgressBar, Section, Stack, Row, tokens } = api.ui;
   const { useState, useEffect } = api.react;
+  const t = api.i18n.useT();
   const sstore = scanStore();
 
   const busy = sstore((s) => s.busy);
@@ -161,9 +163,13 @@ function DupPanel() {
           full: true,
           disabled: busy,
           onClick: () => scan(),
-          title: "Fingerprint every photo in the catalogue and group duplicates. Runs on this machine over the catalogue's previews.",
+          title: t("Fingerprint every photo in the catalogue and group duplicates. Runs on this machine over the catalogue's previews."),
         },
-        busy && progress ? `Scanning ${progress.done}/${progress.total}…` : scannedAt ? "Re-scan Library" : "Scan Library",
+        busy && progress
+          ? t("Scanning {done}/{total}…", { done: progress.done, total: progress.total })
+          : scannedAt
+            ? t("Re-scan Library")
+            : t("Scan Library"),
       ),
       busy && progress
         ? h(ProgressBar, { value: progress.total ? progress.done / progress.total : 0 })
@@ -171,20 +177,20 @@ function DupPanel() {
       h(
         Section,
         {
-          title: "Sensitivity",
+          title: t("Sensitivity"),
           right: h(
             Button,
             {
               variant: "ghost",
               size: "sm",
               onClick: () => api.preferences.open(ID),
-              title: "All detection options: looser sensitivity, burst and RAW+JPEG grouping",
+              title: t("All detection options: looser sensitivity, burst and RAW+JPEG grouping"),
             },
-            "Settings",
+            t("Settings"),
           ),
         },
         h(SensitivityControl, { value: sensitivity, onChange: setSensitivity }),
-        dirty ? h("div", { style: { color: tokens.textMuted } }, "Settings changed — re-scan to apply.") : null,
+        dirty ? h("div", { style: { color: tokens.textMuted } }, t("Settings changed — re-scan to apply.")) : null,
       ),
       status ? h("div", { style: { color: tokens.textSecondary, minHeight: 13, lineHeight: 1.4 } }, status) : null,
 
@@ -200,19 +206,19 @@ function DupPanel() {
                 size: "sm",
                 active: showOnly,
                 onClick: () => toggleShowOnlyDuplicates(),
-                title: "Hide everything except duplicates in the Library grid",
+                title: t("Hide everything except duplicates in the Library grid"),
               },
-              showOnly ? "✓ Only duplicates" : "Only duplicates",
+              showOnly ? `✓ ${t("Only duplicates")}` : t("Only duplicates"),
             ),
-            h(Button, { size: "sm", onClick: () => selectNonKeepers(), title: "Select every non-keeper in the grid" }, "Select extras"),
+            h(Button, { size: "sm", onClick: () => selectNonKeepers(), title: t("Select every non-keeper in the grid") }, t("Select extras")),
             h(
               Button,
               {
                 size: "sm",
                 onClick: () => flagNonKeepers(),
-                title: "Flag every non-keeper as reject (reversible). Review them with the Library's reject filter.",
+                title: t("Flag every non-keeper as reject (reversible). Review them with the Library's reject filter."),
               },
-              "Flag extras ⚑",
+              `${t("Flag extras")} ⚑`,
             ),
             h(
               Button,
@@ -220,9 +226,9 @@ function DupPanel() {
                 size: "sm",
                 disabled: !canUndoFlags,
                 onClick: () => clearFlags(),
-                title: "Put back the reject flags the Flag extras buttons set. A reject you set yourself stays.",
+                title: t("Put back the reject flags the Flag extras buttons set. A reject you set yourself stays."),
               },
-              "Undo flags",
+              t("Undo flags"),
             ),
           )
         : null,
@@ -241,10 +247,12 @@ function DupPanel() {
 // ── One duplicate set ────────────────────────────────────────────────────────
 function GroupCard({ group, byId }: { group: DupGroup; byId: Map<string, CatalogPhoto> }) {
   const { Card, Badge, Button, Stack, Row, tokens } = api.ui;
+  const t = api.i18n.useT();
   const kinds = kindMeta();
-  // No-break spaces inside each piece: a narrow card wraps the line after the
-  // dot or before "extra", never inside the count or the size.
-  const count = `${group.memberIds.length}\u00a0photos\u00a0· ${formatBytes(group.bytes)} extra`;
+  // No-break spaces inside the count: a narrow card wraps the line after the
+  // dot or inside "{size} extra", never inside the count or the size.
+  const photos = t("{count} photos", { count: group.memberIds.length }).replace(/ /g, "\u00a0");
+  const count = `${photos}\u00a0· ${t("{size} extra", { size: formatBytes(group.bytes) })}`;
   return h(
     Card,
     null,
@@ -256,17 +264,17 @@ function GroupCard({ group, byId }: { group: DupGroup; byId: Map<string, Catalog
       h(
         Row,
         { gap: 5, align: "flex-start", justify: "space-between" },
-        h(Row, { gap: 5, wrap: true }, ...group.kinds.map((k) => h(Badge, { key: k, color: kinds[k].color }, kinds[k].label))),
+        h(Row, { gap: 5, wrap: true }, ...group.kinds.map((k) => h(Badge, { key: k, color: kinds[k].color }, t(kinds[k].label)))),
         h(
           Button,
           {
             variant: "ghost",
             size: "sm",
             style: { flexShrink: 0 },
-            title: "Flag the non-keepers in this set as reject (reversible)",
+            title: t("Flag the non-keepers in this set as reject (reversible)"),
             onClick: () => flagNonKeepers(group.key),
           },
-          "Flag extras",
+          t("Flag extras"),
         ),
       ),
       h("div", { style: { color: tokens.textSecondary } }, count),
@@ -275,7 +283,7 @@ function GroupCard({ group, byId }: { group: DupGroup; byId: Map<string, Catalog
       // the grid's active photo moving, leaves focus where it was.
       h(
         "div",
-        { role: "listbox", "aria-label": "Photos in this set" },
+        { role: "listbox", "aria-label": t("Photos in this set") },
         h(
           Row,
           { gap: 5, wrap: true, align: "flex-start" },
@@ -293,13 +301,14 @@ function GroupCard({ group, byId }: { group: DupGroup; byId: Map<string, Catalog
 function Tile({ photo, isKeeper, groupKey }: { photo: CatalogPhoto; isKeeper: boolean; groupKey: string }) {
   const { Badge, Button, Stack, Row } = api.ui;
   const { Thumbnail } = api.components;
+  const t = api.i18n.useT();
   const name = `${photo.folder ? photo.folder + "/" : ""}${photo.filename}`;
   const makeKeeper = () => {
     if (!isKeeper) setKeeper(groupKey, photo.id);
   };
   return h(
     "div",
-    { title: isKeeper ? `Keeper · ${name}` : `${name}\nClick to make this the keeper` },
+    { title: isKeeper ? t("Keeper · {name}", { name }) : t("{name}\nClick to make this the keeper", { name }) },
     h(
       Stack,
       { gap: 2, style: { width: TILE } },
@@ -319,8 +328,8 @@ function Tile({ photo, isKeeper, groupKey }: { photo: CatalogPhoto; isKeeper: bo
       h(
         Row,
         { gap: 4, justify: "space-between" },
-        isKeeper ? h(Badge, null, "Keep") : h("span"),
-        h(Button, { variant: "ghost", size: "sm", title: "Open in Develop", onClick: () => openInDevelop(photo.id) }, "↗"),
+        isKeeper ? h(Badge, null, t("Keep")) : h("span"),
+        h(Button, { variant: "ghost", size: "sm", title: t("Open in Develop"), onClick: () => openInDevelop(photo.id) }, "↗"),
       ),
     ),
   );

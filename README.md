@@ -97,6 +97,10 @@ leaves the files on disk untouched. Deleting is always your call.
 | **Keep the…** | Which photo in each set is the keeper. |
 | **Prefer RAW as keeper** | Keep the RAW in mixed sets. |
 
+## Languages
+
+From 1.1.0, on Safelight 3.2.11 or newer, the panel, its status lines, the shortcut, the Library sort and Preferences ▸ Duplicate Photo Detector follow Safelight's language: English, French, German, Simplified Chinese and Traditional Chinese. The translations are in `locales/`, keyed by the English text; `en.json` holds only the English plural forms. A status line stays in the language it was set in until the next one.
+
 ## Privacy
 
 Everything runs locally over the photos already in your catalogue. No uploads, no

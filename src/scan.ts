@@ -371,7 +371,7 @@ export async function scan(): Promise<void> {
           }
         }
         if ((a & 255) === 0 && a > 0) {
-          s.setState({ status: `Comparing ${a}/${hashableCount}…` });
+          s.setState({ status: say("Comparing {done}/{total}…", { done: a, total: hashableCount }) });
           await new Promise((r) => setTimeout(r, 0));
         }
       }
@@ -524,7 +524,7 @@ export async function scan(): Promise<void> {
     applyGridFilter();
     refreshSort();
   } catch (e) {
-    s.setState({ status: "Scan failed: " + errMsg(e) });
+    s.setState({ status: say("Scan failed: {error}", { error: errMsg(e) }) });
   } finally {
     s.setState({ busy: false, progress: null });
   }
@@ -533,10 +533,15 @@ export async function scan(): Promise<void> {
 function summaryLine(groups: number, dups: number, bytes: number, hashable: number, total: number): string {
   if (groups === 0) {
     const skipped = total - hashable;
-    const tail = skipped > 0 ? ` (${skipped} had no readable preview)` : "";
-    return "No duplicates found." + tail;
+    return skipped > 0
+      ? say("No duplicates found. ({count} had no readable preview)", { count: skipped })
+      : say("No duplicates found.");
   }
-  return `${groups} group${groups === 1 ? "" : "s"} · ${dups} duplicate${dups === 1 ? "" : "s"} · ${formatBytes(bytes)} reclaimable`;
+  return [
+    say("{count} groups", { count: groups }),
+    say("{count} duplicates", { count: dups }),
+    say("{size} reclaimable", { size: formatBytes(bytes) }),
+  ].join(" · ");
 }
 
 function toLite(p: CatalogPhoto): PhotoLite {
@@ -664,7 +669,7 @@ export async function flagNonKeepers(groupKey?: string): Promise<void> {
   await cat().applyFlag(ids, "reject");
   for (const id of turned) panelRejects.add(id);
   store!.setState({
-    status: `Flagged ${ids.length} duplicate${ids.length === 1 ? "" : "s"} as reject.`,
+    status: say("Flagged {count} duplicates as reject.", { count: ids.length }),
     canUndoFlags: panelRejects.size > 0,
   });
 }
@@ -693,7 +698,7 @@ export async function clearFlags(groupKey?: string): Promise<void> {
   if (ids.length) await cat().applyFlag(ids, "none");
   store!.setState({
     canUndoFlags: panelRejects.size > 0,
-    ...(ids.length ? { status: `Cleared reject flags on ${ids.length} photo${ids.length === 1 ? "" : "s"}.` } : {}),
+    ...(ids.length ? { status: say("Cleared reject flags on {count} photos.", { count: ids.length }) } : {}),
   });
 }
 
@@ -707,7 +712,7 @@ export function selectNonKeepers(groupKey?: string): void {
   cat().selectAll(ids);
   const first = ids[0];
   cat().setActivePhoto(first);
-  store!.setState({ status: `Selected ${ids.length} non-keeper${ids.length === 1 ? "" : "s"} in the grid.` });
+  store!.setState({ status: say("Selected {count} non-keepers in the grid.", { count: ids.length }) });
 }
 
 export function openInDevelop(photoId: string): void {
@@ -742,6 +747,12 @@ function photoFlags(): Map<string, string> {
 
 export function clearCache(): void {
   cache.clear();
+}
+
+/** A status line in the interface's language as it is set; it stays in that
+ *  language until the next one. */
+function say(key: string, values?: Readonly<Record<string, string | number>>): string {
+  return _api!.i18n.t(key, values);
 }
 
 function errMsg(e: unknown): string {

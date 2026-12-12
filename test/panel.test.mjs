@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { fakeI18n } from "./support/i18n.mjs";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const outfile = path.join(await mkdtemp(path.join(tmpdir(), "dup-panel-")), "index.mjs");
@@ -101,6 +102,7 @@ function host() {
       useCatalogStore: catalog,
       useUIStore: hookStore({ sortField: "dateCreated", sortDirection: "desc", setSort() {} }),
     },
+    i18n: fakeI18n().i18n,
     settings: { get: (_k, d) => d, set() {}, onChange: () => () => {} },
     preferences: { open() {} },
     navigation: { goTo: (m) => calls.goTo.push(m) },
