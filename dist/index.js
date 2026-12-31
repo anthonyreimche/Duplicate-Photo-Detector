@@ -341,8 +341,14 @@ function configChangedSinceScan() {
   const s = store.getState();
   return s.scannedAt !== null && s.configSig !== configSig(cfg());
 }
+function contentsSig(p) {
+  const catalog = _api.catalog;
+  const contents = catalog.contentsRevision?.(p);
+  if (contents === void 0) return "";
+  return p.fileModified === void 0 ? `:${contents}:unread` : `:${contents}`;
+}
 function sigOf(p) {
-  return `${p.fileSize}:${p.width}x${p.height}:${p.mimeType}:${p.previewRotation ?? p.rotation}:${p.previewEdit ?? ""}`;
+  return `${p.fileSize}:${p.width}x${p.height}:${p.mimeType}:${p.previewRotation ?? p.rotation}:${p.previewEdit ?? ""}${contentsSig(p)}`;
 }
 var UNHASHABLE = {
   hashable: false,

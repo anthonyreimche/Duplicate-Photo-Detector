@@ -181,13 +181,31 @@ export function configChangedSinceScan(): boolean {
 }
 
 // ── Fingerprinting ─────────────────────────────────────────────────────────--
+/** What Safelight 3.3.1 adds; older ones can't tell a file saved again at the
+ *  same size. */
+interface Contents {
+  contentsRevision?(photo: CatalogPhoto): string | undefined;
+}
+type ReadPhoto = CatalogPhoto & { fileModified?: number };
+
+/** Names the contents a photo's preview was made from, for a file another
+ *  program saved over; empty for the file as it was imported. An open that finds
+ *  a file at another size names its new contents before it has read them and
+ *  drawn their preview: `fileModified` comes with that. */
+function contentsSig(p: ReadPhoto): string {
+  const catalog: SafelightAPI["catalog"] & Contents = _api!.catalog;
+  const contents = catalog.contentsRevision?.(p);
+  if (contents === undefined) return "";
+  return p.fileModified === undefined ? `:${contents}:unread` : `:${contents}`;
+}
+
 function sigOf(p: CatalogPhoto): string {
   // Includes the rotation and the edit the stored preview was drawn with: core
   // rebuilds the preview on a turn or an edit, so either (in any window)
   // invalidates the cached fingerprint instead of reusing a hash computed from
   // the superseded preview. A turn is stored before its preview, so the
   // preview's own rotation decides.
-  return `${p.fileSize}:${p.width}x${p.height}:${p.mimeType}:${p.previewRotation ?? p.rotation}:${p.previewEdit ?? ""}`;
+  return `${p.fileSize}:${p.width}x${p.height}:${p.mimeType}:${p.previewRotation ?? p.rotation}:${p.previewEdit ?? ""}${contentsSig(p)}`;
 }
 
 const UNHASHABLE: Omit<HashEntry, "sig"> = {

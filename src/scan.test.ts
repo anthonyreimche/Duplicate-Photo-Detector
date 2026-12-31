@@ -172,6 +172,12 @@ function photo(over: Partial<CatalogPhoto> & Partial<FakeBlob> = {}): CatalogPho
   } as CatalogPhoto;
 }
 
+/** The fields Safelight 3.3.1 adds to a photo whose file it read again. */
+type Reread = { fileRevision?: string; fileModified?: number };
+
+/** As core's api.catalog.contentsRevision, from 3.3.1. */
+const coreContentsRevision = ({ fileRevision }: Reread): string | undefined => (fileRevision?.includes(".") ? fileRevision : undefined);
+
 interface Harness {
   catalog: CatalogState;
   ui: AppStore<SortState>;
@@ -184,6 +190,7 @@ function setup(
   photos: CatalogPhoto[],
   readPreview = async (id: string): Promise<FakeBlob | null> => previews.get(id) ?? null,
   settings: Record<string, unknown> = {},
+  { contentsRevision }: { contentsRevision?: typeof coreContentsRevision } = { contentsRevision: coreContentsRevision },
 ): Harness {
   const calls = { flag: [] as string[][], flagTo: [] as FlagStatus[] };
   const listeners = new Set<(s: CatalogState, prev: CatalogState) => void>();
@@ -233,7 +240,7 @@ function setup(
     },
     i18n: fakeI18n().i18n,
     stores: { create: createStore, useCatalogStore, useUIStore: ui },
-    catalog: { readPreview },
+    catalog: { readPreview, contentsRevision },
     registerGridFilter() {},
     registerLibrarySort(c: { compare: (a: CatalogPhoto, b: CatalogPhoto) => number }) {
       sortCompare = c.compare;
@@ -316,6 +323,45 @@ test("a turn whose preview isn't rewritten yet keeps the fingerprint until it is
   await scan();
   assert.deepEqual(reads, ["b"]);
   assert.deepEqual(scanStore().getState().groups, []);
+});
+
+/** Scans two copies of one picture, saves another over b at the same size, scans
+ *  again and says which previews that read. */
+async function savedAgain(over: Reread, setting?: Parameters<typeof setup>[3]) {
+  const photos = [photo({ id: "a", seed: 12 }), photo({ id: "b", seed: 12 })];
+  const reads: string[] = [];
+  const h = setup(photos, async (id) => (reads.push(id), previews.get(id) ?? null), {}, setting);
+  await scan();
+  const rescan = async () => {
+    reads.length = 0;
+    await scan();
+    return [...reads];
+  };
+  previews.set("b", { seed: 13 });
+  const save = (fields: Reread) => void (h.catalog.photos = [photos[0], { ...photos[1], ...fields }]);
+  save(over);
+  return { read: await rescan(), save, rescan };
+}
+
+test("a photo saved again at the same size is fingerprinted again, once, and no other", async () => {
+  const { read, rescan } = await savedAgain({ fileRevision: "c7028d94d949fde5.mybb2eqc", fileModified: 1 });
+  assert.deepEqual(read, ["b"]);
+  assert.deepEqual(scanStore().getState().groups, []);
+  assert.deepEqual(await rescan(), []);
+});
+
+test("a file read again with the same contents keeps its fingerprint", async () => {
+  assert.deepEqual((await savedAgain({ fileRevision: "c7028d94d949fde5", fileModified: 1 })).read, []);
+});
+
+test("a changed file found on open is fingerprinted once more when its new preview is drawn", async () => {
+  const { save, rescan } = await savedAgain({ fileRevision: "size.f03k" });
+  save({ fileRevision: "size.f03k", fileModified: 1 });
+  assert.deepEqual(await rescan(), ["b"]);
+});
+
+test("on a Safelight that can't tell a changed file, a scan works as before", async () => {
+  assert.deepEqual((await savedAgain({ fileRevision: "c7028d94d949fde5.mybb2eqc" }, {})).read, []);
 });
 
 test("flagging reports the count without instructions", async () => {

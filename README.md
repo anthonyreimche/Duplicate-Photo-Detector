@@ -42,7 +42,9 @@ default), two photos must also share their overall colour and where their
 colours sit in the frame, so low-detail pictures that happen to share a
 fingerprint stay apart. Detection runs entirely on
 your machine — no RAW re-decode, no indexing service, no network. Fingerprints
-are cached for the session, so a re-scan after flagging is quick.
+are cached for the session, so a re-scan after flagging is quick; a photo whose
+file you have since saved again in another app is read anew (from Safelight
+3.3.1 even when its size is the same).
 
 The grouping is exact for typical sessions and falls back to locality-sensitive
 hashing for very large catalogues, so a folder of tens of thousands of frames
