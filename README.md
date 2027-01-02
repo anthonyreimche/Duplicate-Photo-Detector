@@ -81,6 +81,8 @@ once:
   choosing another sort afterwards gives back the direction you had, unless you
   changed the direction while on Duplicate group.
 
+![A scan finds sets of near-identical photos, and Flag extras marks all but the best of each as rejected.](media/clip-scan.webp)
+
 Nothing is deleted for you. The strongest thing the panel does is flag, which
 leaves the files on disk untouched. Deleting is always your call.
 
