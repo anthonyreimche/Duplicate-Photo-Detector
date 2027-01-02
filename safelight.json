@@ -3,7 +3,7 @@
   "name": "Duplicate Photo Detector",
   "version": "1.1.1",
   "description": "Find duplicate and near-duplicate photos in your Library — exact re-imports, RAW+JPEG pairs, burst frames and visually similar shots. Review each set side by side, keep the best, and flag the rest in one click.",
-  "icon": "https://cdn.jsdelivr.net/gh/anthonyreimche/Duplicate-Photo-Detector@main/media/icon.jpg",
+  "icon": "https://cdn.jsdelivr.net/gh/anthonyreimche/Duplicate-Photo-Detector@main/media/icon-2.jpg",
   "author": "Anthony Reimche",
   "main": "dist/index.js",
   "categories": ["Library"],
